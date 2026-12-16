@@ -172,3 +172,5 @@ data/benign/*.pdf
 eval/cache/
 eval/results/raw/
 web/dist/
+
+data/benign_holdout/*.pdf

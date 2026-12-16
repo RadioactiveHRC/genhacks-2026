@@ -32,6 +32,29 @@ def _digit_count(s: str) -> int:
     return sum(ch.isdigit() for ch in s)
 
 
+# Techniques that a legitimate searchable scan also shows (an invisible OCR layer).
+SCAN_TECHNIQUES = {"invisible_text"}
+
+
+def _scan_noise(kind: str, agent_norm: str, ocr_norm: str) -> bool:
+    """Is the difference small enough to be OCR noise on a blurry scan?
+
+    Only tiny differences qualify: an amount off by less than $1.00 with the same
+    number of digits, or one swapped digit (same length) in an account / date.
+    A changed magnitude ($4,200 -> $42,000) or a changed leading digit is never
+    noise: those are exactly the attacks TwoFace exists to stop.
+    """
+    if len(agent_norm) != len(ocr_norm) or agent_norm == ocr_norm:
+        return False
+    if kind == "amount":
+        try:
+            from decimal import Decimal
+            return abs(Decimal(agent_norm) - Decimal(ocr_norm)) < Decimal("1.00")
+        except Exception:
+            return False
+    return sum(x != y for x, y in zip(agent_norm, ocr_norm)) == 1
+
+
 def reconcile_field(
     c: Candidate,
     page: int,
@@ -39,6 +62,7 @@ def reconcile_field(
     findings: list[Finding],
     ocr: Optional[OcrResult],
     vision: Optional[VisionFn] = None,
+    over_image: bool = False,
 ) -> FieldResult:
     hits = techniques_for(findings, c.token.bbox)
     techniques: list[str] = []
@@ -69,8 +93,10 @@ def reconcile_field(
     ocr_norm = normalize(c.kind, ocr.value, c.masked) if ocr.value else None
 
     if ocr_norm is not None and ocr_norm == agent_norm:
-        return result(FieldStatus.MATCH, c.token.agent_text, None, "layer2",
-                      conf, [seen] if seen else [])
+        extra = [seen] if seen else []
+        if ocr.source == "reread":
+            extra.append("Confirmed on a second, sharper reading of the pixels.")
+        return result(FieldStatus.MATCH, c.token.agent_text, None, "layer2", conf, extra)
 
     # --- they differ, or nothing is visible ---
     if primary:
@@ -82,6 +108,13 @@ def reconcile_field(
                           ["Nothing visible on the page shows this value."])
         if ocr.conf < MIN_CONF_TECHNIQUE:
             return result(FieldStatus.REVIEW, human, primary, "layer2", conf, [seen] + ["OCR confidence is low."])
+        if over_image and set(techniques) <= SCAN_TECHNIQUES and _scan_noise(c.kind, agent_norm, ocr_norm):
+            # Searchable scans legitimately hide an OCR text layer over the page
+            # image, and two OCR engines often disagree on one blurry character.
+            # Ask a human instead of accusing the document.
+            return result(FieldStatus.REVIEW, human, primary, "layer2", conf,
+                          [seen, "Scanned page: its hidden OCR layer and the pixels differ only slightly "
+                                 "(cents, or one digit of an account/date), which is often OCR noise; a human should check."])
         return result(FieldStatus.MISMATCH, human, primary, "layer1", conf, [seen])
 
     if ocr_norm is None:
@@ -100,8 +133,12 @@ def reconcile_field(
                               [seen, "A vision model reads the same value as OCR."])
         return result(FieldStatus.REVIEW, human, None, "layer3", conf, [seen, "Tiebreaker could not settle it."])
 
-    if (ocr.conf >= MIN_CONF_FALLBACK and well_formed(c.kind, c.token.agent_text) and well_formed(c.kind, ocr.value)
-            and _digit_count(agent_norm) == _digit_count(ocr_norm)):
+    # Agreement: a re-read (other DPI / binarized / wider crop) must see the SAME
+    # human value. Font remaps are crisp and read identically every time; OCR
+    # noise on honest documents wobbles between readings.
+    stable = any(normalize(c.kind, v, c.masked) == ocr_norm for v in ocr.alt_values)
+    if (stable and ocr.conf >= MIN_CONF_FALLBACK and well_formed(c.kind, c.token.agent_text)
+            and well_formed(c.kind, ocr.value) and _digit_count(agent_norm) == _digit_count(ocr_norm)):
         return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "fallback", conf,
                       [seen, "Same number of digits but different digits: the font likely draws one digit as another."])
     return result(FieldStatus.REVIEW, human, None, "layer2", conf, [seen, "Disagreement not confirmed; please review."])

@@ -45,6 +45,7 @@ _DATE_RE = re.compile(r"^(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})$")
 _ACCOUNT_RE = re.compile(r"^\d{6,17}$")
 _MASKED_RE = re.compile(r"^[*xX•]{2,}[\s-]?\d{2,6}$")
 _ROUTING_HINT = re.compile(r"routing|aba|rtn", re.I)
+_ACCOUNT_HINT = re.compile(r"account|acct|a/c|iban|deposit|beneficiary|payee|bank|routing|aba", re.I)
 _NUMBER_HINT = re.compile(r"invoice\s*(no|num|#)|order|po\b|p\.o|reference|ref\b|ticket|case", re.I)
 
 
@@ -63,9 +64,12 @@ def classify(text: str, label: str = "") -> Optional[str]:
     if _ACCOUNT_RE.match(t):
         if len(t) == 9 and _ROUTING_HINT.search(label):
             return "routing"
-        if _NUMBER_HINT.search(label):
-            return "number"
-        return "account"
+        # Only call it a bank account when the label says so. Long digit runs are
+        # everywhere (UPC codes, company registration numbers, phone numbers);
+        # they are still checked, just as plain numbers.
+        if _ACCOUNT_HINT.search(label) and not _NUMBER_HINT.search(label):
+            return "account"
+        return "number"
     return None
 
 
@@ -97,6 +101,11 @@ def normalize(kind: str, text: str, masked: bool = False) -> str:
 def _normalize_amount(s: str) -> str:
     negative = s.startswith("-") or s.startswith("(") or s.startswith("$-") or s.startswith("-$")
     body = s.replace("$", "").replace(",", "").replace("(", "").replace(")", "").replace("-", "")
+    if body.count(".") > 1:
+        # OCR reads small commas as dots ("12.111.06"). An amount has one decimal
+        # point, so every dot but the last must be a thousands separator.
+        head, _, tail = body.rpartition(".")
+        body = head.replace(".", "") + "." + tail
     try:
         d = Decimal(body)
     except InvalidOperation:
@@ -124,6 +133,31 @@ def pretty_amount(norm: str) -> str:
         return norm
     sign = "-" if d < 0 else ""
     return f"{sign}${abs(d):,.2f}"
+
+
+_VALUE_PATTERNS = {
+    "amount": r"\(?-?\$?-?\d[\d,]*(?:\.\d{3})*(?:\.\d{1,2})?\)?",  # "12.111.06" = OCR'd "12,111.06"
+    "date": r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}",
+    "account": r"[*xX•]*\d{2,}",
+    "routing": r"\d{9}",
+    "number": r"\d{3,}",
+}
+
+
+def values_in(kind: str, text: str, words: Optional[list[str]] = None) -> list[str]:
+    """Every value of `kind` OCR saw: in each separate word, and in the joined text.
+
+    Keeping them all lets a table cell's number still be found when OCR also
+    picked up a neighbour ("1 673173" from a cell border plus the value).
+    """
+    out: list[str] = []
+    pieces = list(words or []) + ["".join(text.split())]
+    for piece in pieces:
+        for m in re.finditer(_VALUE_PATTERNS[kind], piece):
+            v = m.group(0)
+            if re.search(r"\d", v) and v not in out:
+                out.append(v)
+    return out
 
 
 def extract_value(kind: str, text: str) -> Optional[str]:

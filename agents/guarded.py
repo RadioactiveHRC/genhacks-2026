@@ -110,8 +110,11 @@ def run(
         f"Without the guard the agent would have {_would_have(decision)}. {diffs}. "
         f"A human reviewer approves what the page shows, so TwoFace stopped the agent."
     )
+    # Show only the disputed fields' human-visible values: that is what a reviewer
+    # needs to act on (the full list is in the Report's safe_values).
+    disputed = {f.name: report.safe_values[f.name] for f in bad if f.name in report.safe_values}
     return AgentRun(agent_id, True, "BLOCKED", headline, decision.amount, decision.account, verdict,
-                    dict(report.safe_values), explanation, used_llm)
+                    disputed or dict(report.safe_values), explanation, used_llm)
 
 
 def _status(field) -> str:

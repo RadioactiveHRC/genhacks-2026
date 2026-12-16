@@ -19,10 +19,10 @@ from . import layer3_vision
 from .errors import NotAPDF, PDFTooLarge, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
-from .layer2_numeric_ocr import read_candidate
+from .layer2_numeric_ocr import read_candidate, reread
 from .reconcile import reconcile_field
 from .schema import FieldResult, Finding, PageInfo, Report
-from .tokens import build_tokens
+from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
 
 PdfSource = Union[str, "os.PathLike[str]", bytes]
@@ -69,6 +69,27 @@ def _peak_rss_mb() -> float:
     return round(kb / 1024.0, 1)  # Linux reports KB
 
 
+def _disagrees(cand, ocr) -> bool:
+    from .fields import normalize
+    return normalize(cand.kind, ocr.value, cand.masked) != cand.agent_norm
+
+
+def _image_boxes(page: "pymupdf.Page") -> list[Box]:
+    """Bounding boxes of raster images on the page (scans, photos, logos)."""
+    return [tuple(r) for kind, r in page.get_bboxlog() if kind == "fill-image"]  # type: ignore[misc]
+
+
+def _over_image(bbox: Box, images: list[Box]) -> bool:
+    """True when the token sits on a picture, e.g. a searchable scan's OCR layer."""
+    a = max((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]), 1e-6)
+    return any(intersect_area(bbox, ib) >= 0.8 * a for ib in images)
+
+
+def _to_display(page: "pymupdf.Page", bbox: Box) -> tuple[float, float, float, float]:
+    r = (pymupdf.Rect(*bbox) * page.rotation_matrix).normalize()
+    return (float(r.x0), float(r.y0), float(r.x1), float(r.y1))
+
+
 def verify_pdf(
     source: PdfSource,
     *,
@@ -106,23 +127,39 @@ def verify_pdf(
         for page in doc:  # lazily loads one page at a time
             r = page.rect
             pages.append(PageInfo(index=page.number, width=float(r.width), height=float(r.height)))
+            # Text coordinates are for the unrotated page; this is the visible area in them.
+            vr = (r * page.derotation_matrix).normalize() if page.rotation else r
+            visible: Box = (vr.x0, vr.y0, vr.x1, vr.y1)
             t = time.perf_counter()
             tokens = build_tokens(page)
             timings["tokens"] += (time.perf_counter() - t) * 1000
 
             t = time.perf_counter()
-            page_findings = analyze_page(page, doc, tokens)
-            cands = find_candidates(tokens, (r.x0, r.y0, r.x1, r.y1))
+            page_findings = analyze_page(page, doc, tokens, visible)
+            cands = find_candidates(tokens, visible)
+            images = _image_boxes(page)
             timings["layer1"] += (time.perf_counter() - t) * 1000
-            findings.extend(page_findings)
 
+            page_fields: list[FieldResult] = []
             for i, cand in enumerate(cands):
                 ocr = None
                 if run_ocr:
                     t = time.perf_counter()
                     ocr = read_candidate(page, cand)
+                    if ocr.value is None or _disagrees(cand, ocr):
+                        ocr = reread(page, cand, ocr)  # try harder before accusing anyone
                     timings["layer2"] += (time.perf_counter() - t) * 1000
-                fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings, ocr, vision))
+                over_image = _over_image(cand.token.bbox, images)
+                page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
+                                                   ocr, vision, over_image=over_image))
+            # Report boxes in the displayed page's coordinates, so a UI overlay lines up.
+            if page.rotation:
+                for f in page_fields:
+                    f.bbox = _to_display(page, f.bbox)
+                for fd in page_findings:
+                    fd.bbox = _to_display(page, fd.bbox)
+            fields.extend(page_fields)
+            findings.extend(page_findings)
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields])):
             f.name = n

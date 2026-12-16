@@ -88,12 +88,20 @@ def _glyph_body(b: Box) -> Box:
     return (b[0], b[1] + 0.15 * h, b[2], b[3] - 0.15 * h)
 
 
-def analyze_page(page: "pymupdf.Page", doc: "pymupdf.Document", tokens: Optional[list[Token]] = None) -> list[Finding]:
-    """Return all Layer-1 findings for one page (span-level + token-level)."""
+def analyze_page(page: "pymupdf.Page", doc: "pymupdf.Document", tokens: Optional[list[Token]] = None,
+                 visible: Optional[Box] = None) -> list[Finding]:
+    """Return all Layer-1 findings for one page (span-level + token-level).
+
+    `visible` is the visible page area in the same (unrotated) coordinates as the
+    text. On a /Rotate 90 page, page.rect is the rotated size, so comparing
+    unrotated text boxes against it would call normal text "off-page".
+    """
     findings: list[Finding] = []
     pno = page.number
-    pr = page.rect
-    page_box: Box = (pr.x0, pr.y0, pr.x1, pr.y1)
+    if visible is None:
+        pr = page.rect
+        visible = (pr.x0, pr.y0, pr.x1, pr.y1)
+    page_box: Box = visible
     off_layers = _off_layers(doc)
     type3 = _type3_fonts(page)
     rects = _filled_rects(page)
