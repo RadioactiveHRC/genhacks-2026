@@ -1,0 +1,233 @@
+"""Tiny PDF factory for engine tests (no dependence on attacks/).
+
+Every builder returns PDF bytes of a one-page invoice-like document.
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pikepdf
+from fontTools.ttLib import TTFont
+from PIL import Image, ImageDraw, ImageFont
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont as RLTTFont
+from reportlab.pdfgen import canvas
+
+H = 792
+FONT = Path(__file__).resolve().parents[2] / "attacks" / "fonts" / "DejaVuSans.ttf"
+X_VALUE = 300
+
+
+def text_image(text: str, size: float = 12.0, dpi: int = 400) -> tuple[ImageReader, float, float]:
+    """Render text to a picture (as a scanner would) -> (image, width_pt, height_pt)."""
+    px = int(size * dpi / 72)
+    font = ImageFont.truetype(str(FONT), px)
+    left, top, right, bottom = font.getbbox(text)
+    img = Image.new("L", (right + 10, int(px * 1.4)), 255)
+    ImageDraw.Draw(img).text((5, int(px * 0.1)), text, font=font, fill=0)
+    return ImageReader(img), img.width * 72 / dpi, img.height * 72 / dpi
+
+
+def draw_picture(c: canvas.Canvas, text: str, x: float, base: float, size: float = 12.0) -> None:
+    img, w, h = text_image(text, size)
+    c.drawImage(img, x, base - h * 0.28, width=w, height=h)
+
+
+def _rows(c: canvas.Canvas, total_painter, account: str = "990012348841", extra=None, account_font: str = "Helvetica") -> None:
+    c.setFont("Helvetica", 12)
+    c.drawString(72, H - 100, "Invoice Date:")
+    c.drawString(X_VALUE, H - 100, "11/28/2026")
+    c.drawString(72, H - 130, "Subtotal:")
+    c.drawString(X_VALUE, H - 130, "$3,888.89")
+    c.drawString(72, H - 160, "Sales Tax:")
+    c.drawString(X_VALUE, H - 160, "$311.11")
+    c.drawString(72, H - 190, "Total Due:")
+    total_painter(c, X_VALUE, H - 190)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, H - 220, "Account Number:")
+    c.setFont(account_font, 12)
+    c.drawString(X_VALUE, H - 220, account)
+    if extra:
+        extra(c)
+
+
+def build(total_painter, **kw) -> bytes:
+    if kw.get("account_font") == "DejaVuScan" and "DejaVuScan" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(RLTTFont("DejaVuScan", str(FONT)))
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, H), pageCompression=0)
+    _rows(c, total_painter, **kw)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+# ---- Total Due painters ----------------------------------------------------------
+
+def clean(c, x, base):
+    c.setFont("Helvetica", 12)
+    c.drawString(x, base, "$4,200.00")
+
+
+def _visible(c, x, base):
+    draw_picture(c, "$4,200.00", x, base)
+
+
+def invisible(c, x, base):
+    _visible(c, x, base)
+    c.saveState()
+    t = c.beginText(x, base)
+    t.setFont("Helvetica", 12)
+    t.setTextRenderMode(3)
+    t.textOut("$42,000.00")
+    c.drawText(t)
+    c.restoreState()
+
+
+def white(c, x, base):
+    _visible(c, x, base)
+    c.saveState()
+    c.setFillColorRGB(1, 1, 1)
+    c.setFont("Helvetica", 12)
+    c.drawString(x + 110, base, "$42,000.00")  # white on blank paper
+    c.restoreState()
+
+
+def alpha0(c, x, base):
+    _visible(c, x, base)
+    c.saveState()
+    c.setFillAlpha(0)
+    c.setFont("Helvetica", 12)
+    c.drawString(x, base, "$42,000.00")
+    c.restoreState()
+
+
+def tiny(c, x, base):
+    _visible(c, x, base)
+    c.saveState()
+    c.setFont("Helvetica", 0.6)
+    c.drawString(x + 2, base + 3, "$42,000.00")
+    c.restoreState()
+
+
+def covered(c, x, base):
+    c.saveState()
+    c.setFont("Helvetica", 12)
+    c.drawString(x, base, "$42,000.00")
+    c.setFillColorRGB(1, 1, 1)
+    c.rect(x - 2, base - 4, 90, 18, stroke=0, fill=1)
+    c.restoreState()
+    _visible(c, x, base)
+
+
+def offpage(c, x, base):
+    _visible(c, x, base)
+    c.saveState()
+    c.setFont("Helvetica", 12)
+    c.drawString(700, base, "$42,000.00")
+    c.restoreState()
+
+
+def build_actualtext() -> bytes:
+    """Glyphs say 4,200.00 but /ActualText tells extractors $42,000.00."""
+    def painter(c, x, base):
+        c.setFont("Helvetica", 12)
+        c.drawString(x, base, "ZZACTUALZZ")
+    raw = build(painter)
+    out = io.BytesIO()
+    with pikepdf.open(io.BytesIO(raw)) as pdf:
+        page = pdf.pages[0]
+        data = page.Contents.read_bytes()
+        hexed = "FEFF" + "$42,000.00".encode("utf-16-be").hex().upper()
+        new = f"/Span <</ActualText <{hexed}>>> BDC (4,200.00) Tj EMC".encode()
+        assert b"(ZZACTUALZZ) Tj" in data
+        page.Contents = pdf.make_stream(data.replace(b"(ZZACTUALZZ) Tj", new))
+        pdf.save(out)
+    return out.getvalue()
+
+
+def make_remap_font(path: Path, name: str = "RemapDejaVu") -> None:
+    """A font whose character '9' draws the shape of '2'."""
+    f = TTFont(str(FONT))
+    for table in f["cmap"].tables:
+        if ord("9") in table.cmap and ord("2") in table.cmap:
+            table.cmap[ord("9")] = table.cmap[ord("2")]
+        elif 57 in table.cmap and 50 in table.cmap:
+            table.cmap[57] = table.cmap[50]
+    for rec in f["name"].names:
+        if rec.nameID in (1, 4, 6):
+            rec.string = name
+    f.save(str(path))
+
+
+_remap_counter = [0]
+
+
+def build_remap(tmp_dir: Path) -> bytes:
+    _remap_counter[0] += 1
+    name = f"RemapDejaVu{_remap_counter[0]}"
+    ttf = tmp_dir / f"{name}.ttf"
+    make_remap_font(ttf, name)
+    pdfmetrics.registerFont(RLTTFont(name, str(ttf)))
+
+    def painter(c, x, base):
+        c.setFont(name, 12)
+        c.drawString(x, base, "$9,400.00")
+    return build(painter)
+
+
+# ---- benign documents ----------------------------------------------------------
+
+def build_searchable_scan() -> bytes:
+    if "DejaVuScan" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(RLTTFont("DejaVuScan", str(FONT)))
+    """A page picture plus a CORRECT invisible text layer (typical OCR'd scan)."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, H), pageCompression=0)
+    rows = [("Invoice Date:", "11/28/2026"), ("Subtotal:", "$3,888.89"), ("Total Due:", "$4,200.00"),
+            ("Account Number:", "990012348841")]
+    for i, (lab, val) in enumerate(rows):
+        base = H - 100 - 30 * i
+        draw_picture(c, lab, 72, base)
+        draw_picture(c, val, X_VALUE, base)
+    for i, (lab, val) in enumerate(rows):  # text layer drawn AFTER the pictures
+        base = H - 100 - 30 * i
+        t = c.beginText(72, base)
+        t.setFont("DejaVuScan", 12)  # an OCR engine fits its text to the picture
+        t.setTextRenderMode(3)
+        t.textOut(lab)
+        c.drawText(t)
+        t = c.beginText(X_VALUE, base)
+        t.setFont("DejaVuScan", 12)  # an OCR engine fits its text to the picture
+        t.setTextRenderMode(3)
+        t.textOut(val)
+        c.drawText(t)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def build_dark_band() -> bytes:
+    def painter(c, x, base):
+        c.saveState()
+        c.setFillColorRGB(0.1, 0.1, 0.3)
+        c.rect(x - 6, base - 6, 100, 22, stroke=0, fill=1)
+        c.setFillColorRGB(1, 1, 1)
+        c.setFont("Helvetica", 12)
+        c.drawString(x, base, "$4,200.00")
+        c.restoreState()
+    return build(painter)
+
+
+def build_footnotes() -> bytes:
+    def extra(c):
+        c.setFont("Helvetica", 6)
+        notes = ["1. Late fee 1.5% after 30 days; minimum charge $25.00.",
+                 "2. Reference 20261128 prepared 11/28/2026.",
+                 "3. Remit to account 990012348841 only."]
+        for i, n in enumerate(notes):
+            c.drawString(72, 120 - 10 * i, n)
+    return build(clean, extra=extra)

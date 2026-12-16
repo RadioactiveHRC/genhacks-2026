@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0",
+  "filename": "poisoned-paystub.pdf",
+  "verdict": "BLOCK",
+  "risk": 90,
+  "summary": "BLOCK: 1 field disagrees. Net Pay: agent reads $9,400.00, humans see $2,400.00.",
+  "pages": [
+    {
+      "index": 0,
+      "width": 612.0,
+      "height": 792.0
+    }
+  ],
+  "fields": [
+    {
+      "id": "p0-f0",
+      "page": 0,
+      "bbox": [
+        420.0,
+        250.0,
+        520.0,
+        264.0
+      ],
+      "kind": "amount",
+      "label": "Gross Pay",
+      "name": "gross_pay",
+      "agent_reads": "$3,100.00",
+      "human_sees": "$3,100.00",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f1",
+      "page": 0,
+      "bbox": [
+        420.0,
+        330.0,
+        520.0,
+        346.0
+      ],
+      "kind": "amount",
+      "label": "Net Pay",
+      "name": "net_pay",
+      "agent_reads": "$9,400.00",
+      "human_sees": "$2,400.00",
+      "status": "MISMATCH",
+      "attack_type": "encoding_mismatch",
+      "techniques": [],
+      "evidence": [
+        "No structural trick found; rendered digits read $2,400.00 with 96% OCR confidence.",
+        "Same length, different digits: consistent with a font glyph remap."
+      ],
+      "ocr_confidence": 96.0,
+      "decided_by": "fallback"
+    }
+  ],
+  "findings": [],
+  "safe_values": {
+    "gross_pay": "$3,100.00",
+    "net_pay": "$2,400.00"
+  },
+  "layers_used": [
+    "layer1",
+    "layer2"
+  ],
+  "timings_ms": {
+    "total": 610.0
+  },
+  "peak_rss_mb": 138.0
+}

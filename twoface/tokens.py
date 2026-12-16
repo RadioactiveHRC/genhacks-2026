@@ -1,0 +1,157 @@
+"""Step 1: build the list of words an AI agent would read from one page.
+
+Why two extractions?  A text-layer agent (pypdf, PyMuPDF, ...) reads what the
+PDF *says*.  A human reads what the page *shows*.  We pull words twice:
+
+* ``default``: PyMuPDF's normal extraction.  It follows /ActualText (the
+  "read this instead" override) and drops text outside the page.
+* ``raw``: the glyphs that are really drawn, ignoring /ActualText, and
+  INCLUDING text outside the page (pypdf would happily read that too).
+
+Matching the two lists by position tells us, per word, what the agent reads
+and whether an /ActualText override changed it.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+import pymupdf
+
+# (x0, y0, x1, y1) in points, top-left origin.
+Box = tuple[float, float, float, float]
+
+# Words from the "raw" pass must not be clipped to the page.
+_RAW_FLAGS = (pymupdf.TEXTFLAGS_WORDS | pymupdf.TEXT_IGNORE_ACTUALTEXT) & ~pymupdf.TEXT_MEDIABOX_CLIP
+
+_NUMERIC_TAIL = re.compile(r"^[\d.,()\-]+$")
+
+
+@dataclass
+class Token:
+    """One word on the page, as the agent and the glyphs see it."""
+
+    index: int                # reading-order position on the page
+    bbox: Box
+    agent_text: str           # what an agent reading the text layer gets
+    raw_text: Optional[str]   # what the drawn glyphs spell ("" if nothing matched)
+
+    @property
+    def overridden(self) -> bool:
+        """True when /ActualText (or similar) changed the text vs. the glyphs."""
+        if self.raw_text is None:
+            return False
+        return _squash(self.agent_text) != _squash(self.raw_text)
+
+
+def _squash(text: str) -> str:
+    """Compare ignoring whitespace (the two passes may split words differently)."""
+    return "".join(text.split())
+
+
+def area(b: Box) -> float:
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def intersect_area(a: Box, b: Box) -> float:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def iou(a: Box, b: Box) -> float:
+    inter = intersect_area(a, b)
+    union = area(a) + area(b) - inter
+    return inter / union if union > 0 else 0.0
+
+
+@dataclass
+class _Word:
+    bbox: Box
+    text: str
+    line: tuple[int, int]  # (block, line) from PyMuPDF
+
+
+def _read_words(page: "pymupdf.Page", flags: int, clip=None) -> list[_Word]:
+    words = []
+    for x0, y0, x1, y1, text, block, line, _wno in page.get_text("words", flags=flags, clip=clip):
+        words.append(_Word((x0, y0, x1, y1), text, (block, line)))
+    return words
+
+
+def _merge_split_money(words: list[_Word]) -> list[_Word]:
+    """Glue "$" + "4,200.00" back together (some producers emit them separately)."""
+    out: list[_Word] = []
+    for w in words:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and prev.line == w.line
+            and prev.text in ("$", "-$", "($")
+            and _NUMERIC_TAIL.match(w.text)
+            and 0 <= w.bbox[0] - prev.bbox[2] < 4
+        ):
+            out[-1] = _Word(
+                (prev.bbox[0], min(prev.bbox[1], w.bbox[1]), w.bbox[2], max(prev.bbox[3], w.bbox[3])),
+                prev.text + w.text,
+                prev.line,
+            )
+        else:
+            out.append(w)
+    return out
+
+
+def build_tokens(page: "pymupdf.Page") -> list[Token]:
+    """Return the page's tokens in reading order (raw order is the superset)."""
+    default = _merge_split_money(_read_words(page, pymupdf.TEXTFLAGS_WORDS))
+    # INFINITE_RECT: without it PyMuPDF still clips off-page text away.
+    raw = _merge_split_money(_read_words(page, _RAW_FLAGS, pymupdf.INFINITE_RECT()))
+
+    # Pass 1: same place, one-to-one (prefer identical strings).
+    match: dict[int, list[int]] = {}   # raw index -> default indices
+    used_default: set[int] = set()
+    for ri, rw in enumerate(raw):
+        best, best_score = None, 0.0
+        for i, dw in enumerate(default):
+            if i in used_default:
+                continue
+            score = iou(rw.bbox, dw.bbox)
+            if score >= 0.5 and dw.text == rw.text:
+                score += 1.0
+            if score > best_score and score >= 0.5:
+                best, best_score = i, score
+        if best is not None:
+            used_default.add(best)
+            match[ri] = [best]
+
+    # Pass 2: /ActualText often yields default words that are only PIECES of
+    # the glyph word ("$42,0" + "00.00" over "4,200.00"): group them.
+    for i, dw in enumerate(default):
+        if i in used_default:
+            continue
+        best_r, best_frac = None, 0.5
+        for ri, rw in enumerate(raw):
+            if ri in match and len(match[ri]) == 1 and default[match[ri][0]].text == rw.text:
+                continue  # already explained by an identical word
+            frac = intersect_area(dw.bbox, rw.bbox) / area(dw.bbox) if area(dw.bbox) else 0.0
+            if frac >= best_frac:
+                best_r, best_frac = ri, frac
+        if best_r is not None:
+            used_default.add(i)
+            match.setdefault(best_r, []).append(i)
+
+    tokens: list[Token] = []
+    for ri, rw in enumerate(raw):
+        if ri in match:
+            parts = sorted((default[i] for i in match[ri]), key=lambda w: w.bbox[0])
+            tokens.append(Token(len(tokens), rw.bbox, "".join(p.text for p in parts), rw.text))
+        else:
+            # Not in the default pass: off-page text (the agent still reads it).
+            tokens.append(Token(len(tokens), rw.bbox, rw.text, rw.text))
+    # Default words with no glyph match at all (pure /ActualText, no glyphs).
+    for i, dw in enumerate(default):
+        if i not in used_default:
+            tokens.append(Token(len(tokens), dw.bbox, dw.text, ""))
+    return tokens

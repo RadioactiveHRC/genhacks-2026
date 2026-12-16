@@ -1,0 +1,14 @@
+[project]
+name = "twoface"
+version = "0.1.0"
+description = "Catch financial PDFs where the numbers an AI agent reads differ from what humans see."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
+[tool.setuptools]
+packages = ["twoface", "attacks", "agents", "eval", "mcp_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]

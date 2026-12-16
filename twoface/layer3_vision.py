@@ -1,0 +1,121 @@
+"""Layer 3 (optional tiebreaker): ask a vision LLM to read one tiny crop.
+
+Only used when OCR and the text layer disagree and Layer 1 found no trick.
+Plain httpx calls, temperature 0, 20 s timeout, answers cached on disk.
+
+Env: TWOFACE_VISION_PROVIDER = gemini | openai | anthropic
+     GEMINI_API_KEY / OPENAI_API_KEY (+ OPENAI_BASE_URL) / ANTHROPIC_API_KEY
+     TWOFACE_VISION_MODEL (default per provider below)
+     TWOFACE_CACHE_DIR (default eval/cache/vision)
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+from pathlib import Path
+from typing import Optional
+
+import httpx
+
+DEFAULT_MODELS = {"gemini": "gemini-2.0-flash", "openai": "gpt-4o-mini", "anthropic": "claude-3-5-haiku-latest"}
+_KEYS = {"gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+TIMEOUT = 20.0
+PROMPT = {
+    "amount": "This image is a crop of a financial document showing one amount.",
+    "date": "This image is a crop of a financial document showing one date.",
+}.get
+
+
+def _provider() -> Optional[str]:
+    p = os.environ.get("TWOFACE_VISION_PROVIDER", "").strip().lower()
+    return p if p in _KEYS else None
+
+
+def _model(provider: str) -> str:
+    return os.environ.get("TWOFACE_VISION_MODEL") or DEFAULT_MODELS[provider]
+
+
+def available() -> bool:
+    p = _provider()
+    return bool(p and os.environ.get(_KEYS[p]))
+
+
+def _cache_dir() -> Path:
+    return Path(os.environ.get("TWOFACE_CACHE_DIR", "eval/cache/vision"))
+
+
+def _question(kind: str) -> str:
+    intro = PROMPT(kind, "This image is a crop of a financial document showing one number.")
+    return intro + " Reply with exactly the characters printed in the image and nothing else."
+
+
+def _call(provider: str, png: bytes, kind: str) -> Optional[str]:
+    b64 = base64.b64encode(png).decode()
+    key = os.environ[_KEYS[provider]]
+    model, q = _model(provider), _question(kind)
+    if provider == "gemini":
+        r = httpx.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": key},
+            json={"contents": [{"parts": [{"text": q}, {"inline_data": {"mime_type": "image/png", "data": b64}}]}],
+                  "generationConfig": {"temperature": 0}},
+            timeout=TIMEOUT,
+        )
+        r.raise_for_status()
+        return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    if provider == "openai":
+        base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+        r = httpx.post(
+            f"{base}/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": model, "temperature": 0, "max_tokens": 40,
+                  "messages": [{"role": "user", "content": [
+                      {"type": "text", "text": q},
+                      {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]}]},
+            timeout=TIMEOUT,
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
+    r = httpx.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+        json={"model": model, "temperature": 0, "max_tokens": 40,
+              "messages": [{"role": "user", "content": [
+                  {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+                  {"type": "text", "text": q}]}]},
+        timeout=TIMEOUT,
+    )
+    r.raise_for_status()
+    return r.json()["content"][0]["text"]
+
+
+def read_value(png_bytes: bytes, kind: str = "amount") -> Optional[str]:
+    """The characters the model sees in the crop, or None on any problem."""
+    try:
+        provider = _provider()
+        if provider is None or not available():
+            return None
+        digest = hashlib.sha256(png_bytes + _model(provider).encode()).hexdigest()
+        cache_file = _cache_dir() / f"{digest}.txt"
+        try:
+            if cache_file.exists():
+                return cache_file.read_text() or None
+        except OSError:
+            pass
+        raw = _call(provider, png_bytes, kind)
+        if raw is None:
+            return None
+        text = re.sub(r"\s+", "", raw.strip().strip("`\"'"))
+        if not text:
+            return None
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(text)
+        except OSError:
+            pass  # not writable: skip caching
+        return text
+    except Exception:
+        return None

@@ -1,0 +1,309 @@
+"""Layer 2: read ONLY the financial tokens' pixels with Tesseract.
+
+We never OCR a whole page. Each token gets a small crop rendered at 400-600 DPI,
+which keeps memory tiny and OCR accurate (psm 7 = "one line of text").
+
+Two jobs:
+1. `read_candidate`: what does a human see where the agent's number sits?
+2. `reread`: before we call a number a liar, try harder to read the agent's
+   value (other DPI, binarized, wider crop). Real attacks never "re-read" as the
+   fake value; OCR noise on honest documents usually does. This one rule removes
+   most false alarms on real-world tables and scans.
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass, field
+from typing import Optional
+
+import pymupdf
+from PIL import Image, ImageDraw, ImageOps
+
+from .fields import Candidate, extract_value, normalize, values_in
+from .tokens import Box
+
+DPI = 400
+SMALL_DPI = 600       # for text under ~9 pt tall
+TINY_H = 5.0          # below this height a token is "microscopic"
+INK_FRACTION = 0.015  # dark pixels needed to say "something is printed here"
+RULE_MEAN = 80        # a pixel column/row this dark on average is a table rule, not a digit
+_WHITELIST = {
+    "amount": "0123456789$,.-()",
+    "account": "0123456789*",
+    "routing": "0123456789*",
+    "number": "0123456789*",
+    "date": "0123456789/-",
+}
+
+
+@dataclass
+class OcrResult:
+    text: str = ""
+    value: Optional[str] = None     # first well-shaped value of the token's kind
+    conf: float = 0.0
+    ink: bool = False               # was anything printed in the crop?
+    source: str = "crop"            # "crop" | "label" | "reread" | "none"
+    png: Optional[bytes] = None     # the crop, for the Layer-3 tiebreaker
+    error: bool = False
+    all_values: list[str] = field(default_factory=list)  # every value seen in the crop
+    alt_values: list[str] = field(default_factory=list)  # values seen by re-reads (for agreement)
+
+
+# --- geometry -------------------------------------------------------------------
+
+def _disp(page: "pymupdf.Page", box: Box) -> Box:
+    """Map a text box to the DISPLAYED page.
+
+    Text coordinates are for the unrotated page, but rendering (and a human) see
+    the displayed page. On a /Rotate 90 page (common for landscape tables) the two
+    differ, so every crop is planned and padded in displayed coordinates.
+    """
+    if not page.rotation:
+        return box
+    r = (pymupdf.Rect(*box) * page.rotation_matrix).normalize()
+    return (r.x0, r.y0, r.x1, r.y1)
+
+
+def _display_clip(page: "pymupdf.Page", box: Box) -> Optional[pymupdf.Rect]:
+    r = pymupdf.Rect(*box) & page.rect  # `box` is already in displayed coordinates
+    return None if r.is_empty or r.width < 1 or r.height < 1 else r
+
+
+def _is_vertical(box: Box, text: str) -> bool:
+    """Text running up/down the page (margin notes, rotated table headers)."""
+    w, h = box[2] - box[0], box[3] - box[1]
+    return len(text) >= 3 and h > 1.8 * w
+
+
+def _pad(box: Box) -> Box:
+    """Pad in proportion to the text size: fixed padding grabs neighbouring lines
+    in 6-pt footnotes, and is too tight for big headings."""
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    px, py = max(1.5, 0.35 * h), max(0.8, 0.2 * h)
+    return (x0 - px, y0 - py, x1 + px, y1 + py)
+
+
+def _widen(box: Box, extra: float) -> Box:
+    return (box[0] - extra, box[1], box[2] + extra, box[3])
+
+
+# --- image prep -----------------------------------------------------------------
+
+def _remove_rules(img: Image.Image) -> Image.Image:
+    """Erase table borders and underlines (full-height columns / full-width rows of ink).
+
+    Tesseract reads a cell border next to a number as an extra '1', which turned
+    honest table values into false alarms. Digit strokes never span the whole
+    crop, so they survive.
+    """
+    w, h = img.size
+    if w < 8 or h < 8:
+        return img
+    cols = list(img.resize((w, 1), Image.BOX).getdata())
+    rows = list(img.resize((1, h), Image.BOX).getdata())
+    dark_cols = [x for x, v in enumerate(cols) if v < RULE_MEAN]
+    dark_rows = [y for y, v in enumerate(rows) if v < RULE_MEAN]
+    if not dark_cols and not dark_rows:
+        return img
+    img = img.copy()
+    draw = ImageDraw.Draw(img)
+    for x in dark_cols:
+        draw.line([(x, 0), (x, h - 1)], fill=255)
+    for y in dark_rows:
+        draw.line([(0, y), (w - 1, y)], fill=255)
+    return img
+
+
+def _prepare(page: "pymupdf.Page", clip: pymupdf.Rect, dpi: int = DPI, binarize: bool = False,
+             rotate: int = 0) -> tuple[Image.Image, bool]:
+    pix = page.get_pixmap(dpi=dpi, clip=clip, colorspace=pymupdf.csGRAY, alpha=False)
+    img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    if rotate:
+        img = img.rotate(rotate, expand=True, fillcolor=255)  # make vertical text horizontal
+    # Light text on a dark band: invert so Tesseract sees dark-on-light.
+    histogram = img.histogram()
+    total = sum(histogram) or 1
+    mean = sum(i * c for i, c in enumerate(histogram)) / total
+    if mean < 110:
+        img = ImageOps.invert(img)
+    dark = sum(histogram[:128]) if mean >= 110 else sum(histogram[128:])
+    ink = dark / total >= INK_FRACTION
+    img = _remove_rules(img)
+    if binarize:
+        img = img.point(lambda v: 0 if v < 160 else 255)
+    img = ImageOps.expand(img, border=20, fill=255)
+    return img, ink
+
+
+# --- Tesseract --------------------------------------------------------------------
+
+# psm 7 = "one text line" is right for almost every crop. Some short tokens
+# (e.g. a masked account "****6097") make Tesseract's line finder give up and
+# return nothing, while psm 8 ("one word") / 13 ("raw line") read them fine. We
+# only fall back when psm 7 returned nothing, so normal crops cost one call.
+_PSM_ORDER = (7, 8, 13)
+
+
+def _tesseract(img: Image.Image, kind: str, fallbacks: bool = True, psm: Optional[int] = None) -> tuple[str, float, list[str]]:
+    """Return (joined text, mean confidence, the separate words)."""
+    import pytesseract
+    from pytesseract import Output
+
+    whitelist = _WHITELIST.get(kind, _WHITELIST["number"])
+    order = (psm,) if psm else (_PSM_ORDER if fallbacks else _PSM_ORDER[:1])
+    for mode in order:
+        cfg = f"--psm {mode} -c tessedit_char_whitelist={whitelist}"
+        data = pytesseract.image_to_data(img, config=cfg, output_type=Output.DICT)
+        words, confs = [], []
+        for t, c in zip(data["text"], data["conf"]):
+            if t.strip():
+                words.append(t.strip())
+                try:
+                    confs.append(float(c))
+                except ValueError:
+                    pass
+        if words:
+            return "".join(words), (sum(confs) / len(confs) if confs else 0.0), words
+    return "", 0.0, []
+
+
+def _png(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI,
+             psm: Optional[int] = None, binarize: bool = False, rotate: int = 0) -> OcrResult:
+    clip = _display_clip(page, box)
+    if clip is None:
+        return OcrResult(source="none")
+    img, ink = _prepare(page, clip, dpi, binarize, rotate)
+    # A blank crop (no ink) can't hide a value, so don't spend fallback calls on it.
+    text, conf, words = _tesseract(img, kind, fallbacks=ink, psm=psm)
+    values = values_in(kind, text, words)
+    return OcrResult(text=text, value=extract_value(kind, text), conf=conf, ink=ink, png=_png(img),
+                     all_values=values)
+
+
+# --- where to look ------------------------------------------------------------------
+
+def _crop_boxes(cand: Candidate, page: "pymupdf.Page") -> list[Box]:
+    """Where to look, in displayed coordinates. Tiny tokens get a normal-sized
+    line band (see below)."""
+    x0, y0, x1, y1 = _disp(page, cand.token.bbox)
+    if min(y1 - y0, x1 - x0) >= TINY_H or (y1 - y0 >= TINY_H and len(cand.token.agent_text) < 3):
+        if _is_vertical((x0, y0, x1, y1), cand.token.agent_text):
+            w = x1 - x0  # pad across the line by the line's own thickness
+            return [(x0 - max(0.8, 0.2 * w), y0 - max(1.5, 0.35 * w), x1 + max(0.8, 0.2 * w), y1 + max(1.5, 0.35 * w))]
+        return [_pad((x0, y0, x1, y1))]
+    # A 0.6-pt fake number sits ON TOP of the visible value, so compare against
+    # what a 10-pt version of the string would cover. We don't know whether the
+    # visible value is left-aligned, right-aligned or centred, so try all three.
+    cy = (y0 + y1) / 2
+    width = max(x1 - x0, 0.6 * 10 * len(cand.token.agent_text))
+    cx = (x0 + x1) / 2
+    return [
+        (x0 - 4, cy - 8, x0 + width + 4, cy + 8),
+        (x1 - width - 4, cy - 8, x1 + 4, cy + 8),
+        (cx - width / 2 - 4, cy - 8, cx + width / 2 + 4, cy + 8),
+    ]
+
+
+def _label_region(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:
+    """Right of the label, on the label's own line (for off-page / empty tokens)."""
+    if cand.label_bbox is None:
+        return None
+    x0, y0, x1, y1 = _disp(page, cand.label_bbox)
+    if _is_vertical((x0, y0, x1, y1), "abc"):
+        return None  # a rotated label: "to the right" is not well defined
+    cy, h = (y0 + y1) / 2, (y1 - y0) * 1.6
+    return (x1 + 2, cy - h / 2, x1 + 262, cy + h / 2)
+
+
+def _line_height(cand: Candidate) -> float:
+    """Text size = the short side of the box (works for rotated text too)."""
+    x0, y0, x1, y1 = cand.token.bbox
+    w, h = x1 - x0, y1 - y0
+    return min(w, h) if len(cand.token.agent_text) >= 3 else h
+
+
+def _dpi_for(cand: Candidate) -> int:
+    return DPI if _line_height(cand) >= 9 else SMALL_DPI  # small print needs more pixels per glyph
+
+
+def _rotations(page: "pymupdf.Page", cand: Candidate) -> tuple[int, ...]:
+    """Vertical text is OCR'd after turning the crop both ways."""
+    return (90, 270) if _is_vertical(_disp(page, cand.token.bbox), cand.token.agent_text) else (0,)
+
+
+# --- public ---------------------------------------------------------------------------
+
+def read_candidate(page: "pymupdf.Page", cand: Candidate) -> OcrResult:
+    """OCR what a human sees where `cand` sits (with label-anchored recovery)."""
+    try:
+        dpi = _dpi_for(cand)
+        results = [_ocr_box(page, box, cand.kind, dpi, rotate=rot)
+                   for box in _crop_boxes(cand, page) for rot in _rotations(page, cand)]
+        with_value = [r for r in results if r.value]
+        if with_value:
+            return max(with_value, key=lambda r: r.conf)
+        # Nothing readable at the token's own spot: remember if ink was there.
+        best = OcrResult(source="none", ink=any(r.ink for r in results))
+        region = _label_region(cand, page)
+        if region is not None:
+            rec = _ocr_box(page, region, cand.kind)
+            if rec.value:
+                rec.source = "label"
+                return rec
+        return best
+    except Exception:
+        # Tesseract missing or crashed: say "unknown", never "nothing visible".
+        return OcrResult(source="none", ink=True, error=True)
+
+
+def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult) -> OcrResult:
+    """Called only when the first reading disagrees with the agent.
+
+    Tries a few honest alternative readings. If ANY of them shows the agent's
+    value, the pixels support the text layer and we return that reading
+    (source="reread"). Otherwise we return `first`, with every alternative value
+    recorded in `alt_values` so reconcile can check the disagreement is stable.
+    """
+    agent_norm = cand.agent_norm
+    for v in first.all_values:
+        if normalize(cand.kind, v, cand.masked) == agent_norm:
+            first.value, first.source = v, "reread"
+            return first
+    if first.source == "label" or first.error:
+        return first  # label recovery / broken OCR: nothing better to try at the token's spot
+    h = _line_height(cand)
+    rots = _rotations(page, cand)
+    alts: list[str] = []
+    try:
+        for box in _crop_boxes(cand, page):
+            vertical = rots != (0,)
+            # The text layer may be offset from the ink: also look a little further
+            # along the line (sideways for normal text, up/down for vertical text).
+            extra = 0.6 * max(h, 6.0)
+            wide = (box[0], box[1] - extra, box[2], box[3] + extra) if vertical else _widen(box, extra)
+            for b, dpi, psm, binarize in (
+                (box, SMALL_DPI, 7, False),
+                (box, DPI, 7, True),
+                (box, DPI, 8, False),
+                (wide, DPI, 7, False),
+                (wide, SMALL_DPI, 7, True),
+            ):
+                for rot in rots:
+                    res = _ocr_box(page, b, cand.kind, dpi, psm=psm, binarize=binarize, rotate=rot)
+                    for v in res.all_values:
+                        if normalize(cand.kind, v, cand.masked) == agent_norm:
+                            res.value, res.source = v, "reread"
+                            return res
+                    alts.extend(res.all_values)
+    except Exception:
+        pass
+    first.alt_values = alts
+    return first

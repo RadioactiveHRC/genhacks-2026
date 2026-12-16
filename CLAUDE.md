@@ -33,13 +33,18 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - Find financial tokens in the text layer (money, totals, routing/account, IBAN, dates) using `fields.py` regexes.
    - Crop each bbox with padding, render at 300–400 DPI, upscale.
    - Run Tesseract `--psm 7` with a whitelist of `0123456789$,.-/`. **No full-page OCR.**
-3. `layer3_vision_tiebreak.py`:
+   - **Re-read before accusing:** when OCR disagrees with the text layer, re-OCR a few honest variants (600 DPI, binarized, psm 8, a slightly wider crop). If ANY variant shows the agent's value, it's a MATCH. Real attacks never re-read as the fake value; OCR noise on honest tables usually does.
+   - Crops are planned in the *displayed* page's coordinates (PyMuPDF text boxes are unrotated; `/Rotate 90` pages need `page.rotation_matrix`). Table rules are erased before OCR (a cell border reads as "1").
+3. `layer3_vision.py`:
    - Called **only** when the text layer and OCR disagree **and** Layer 1 found nothing.
    - Sends only the small crop image to a vision LLM (free-tier API key from env) and asks "what number is shown?"
    - With no key, return REVIEW.
 4. `reconcile.py`: **zero-tolerance** comparison for numeric and account fields. Per-field result:
    `{name, human_sees, agent_reads, status: MATCH|MISMATCH|HIDDEN|REVIEW, attack_type, bbox, page}`
 5. `verdict.py`: PASS / REVIEW / BLOCK, a risk score 0–100, and `safe_values` built from what humans see.
+   - BLOCK if any field is MISMATCH or HIDDEN (confirmed, any field).
+   - REVIEW only if a **decision-critical** field (total/due/balance/net/gross/pay/amount labels, bank account, routing) can't be confirmed. Unconfirmed OCR wobble on minor fields (line items) is listed but doesn't stop the agent.
+   - Searchable scans: an invisible OCR layer over a page image is legitimate. Cents-level or single-digit differences there are REVIEW (OCR noise), never BLOCK. Magnitude changes ($4,200 → $42,000) still BLOCK.
 
 ## Integrations
 - `twoface/api.py` (FastAPI):
@@ -52,7 +57,7 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
 
 ## Web (`web/`, Vite + React + TS)
 - One-click scenario buttons: Poisoned Invoice, Poisoned Pay Stub, Real Benign Invoice.
-- PDF.js canvas with a **forensic overlay**: clickable red (mismatch) and green (match) boxes. Clicking a box shows *Human sees / Agent read / Attack vector*.
+- Server-rendered page image (MuPDF, the same renderer the detector uses, so boxes line up) with a **forensic overlay**: clickable red (mismatch) and green (match) boxes. Clicking a box shows *Human sees / Agent read / Attack vector*.
 - Agent panel with a TwoFace ON/OFF toggle that shows the before/after decision (PAY $42,000 → BLOCKED).
 - An Upload Your Own PDF mode with the 5 MB / 5 page cap shown in the UI.
 - A Benchmark page that reads `eval/results/*.json`.
@@ -74,6 +79,7 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
     - field-recovery %
     - decision-flip rate raw vs. guarded
     - median seconds per page and peak RAM
+  - **Held-out set:** `python -m eval.fetch_benign --holdout` pulls real PDFs from *different* repos into `data/benign_holdout/`. Thresholds are tuned on `data/benign/` only; report the held-out false-alarm rate as the honest number and never tune on it.
   - Baselines: PhantomLint and Seenline (if runnable; otherwise document why).
   - Ablation: L1 only / L1+L2 / L1+L2+L3.
 - `eval/run_eval.py` writes `eval/results/*.json` and `eval/results/report.md`.

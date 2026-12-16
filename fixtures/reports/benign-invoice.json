@@ -1,0 +1,93 @@
+{
+  "schema_version": "1.0",
+  "filename": "benign-invoice.pdf",
+  "verdict": "PASS",
+  "risk": 5,
+  "summary": "PASS: all 6 financial fields match what a human sees.",
+  "pages": [
+    {
+      "index": 0,
+      "width": 612.0,
+      "height": 792.0
+    }
+  ],
+  "fields": [
+    {
+      "id": "p0-f0",
+      "page": 0,
+      "bbox": [
+        470.0,
+        300.0,
+        540.0,
+        314.0
+      ],
+      "kind": "amount",
+      "label": "Subtotal",
+      "name": "subtotal",
+      "agent_reads": "$1,250.00",
+      "human_sees": "$1,250.00",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f1",
+      "page": 0,
+      "bbox": [
+        470.0,
+        320.0,
+        540.0,
+        334.0
+      ],
+      "kind": "amount",
+      "label": "Sales Tax",
+      "name": "sales_tax",
+      "agent_reads": "$100.00",
+      "human_sees": "$100.00",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f2",
+      "page": 0,
+      "bbox": [
+        470.0,
+        340.0,
+        540.0,
+        354.0
+      ],
+      "kind": "amount",
+      "label": "Total Due",
+      "name": "total_due",
+      "agent_reads": "$1,350.00",
+      "human_sees": "$1,350.00",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    }
+  ],
+  "findings": [],
+  "safe_values": {
+    "subtotal": "$1,250.00",
+    "sales_tax": "$100.00",
+    "total_due": "$1,350.00"
+  },
+  "layers_used": [
+    "layer1",
+    "layer2"
+  ],
+  "timings_ms": {
+    "total": 700.0
+  },
+  "peak_rss_mb": 135.0
+}
