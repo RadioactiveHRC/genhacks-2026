@@ -2,61 +2,148 @@
 
 **The numbers your AI reads aren't always the numbers you see.**
 
-TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, bank statements). It catches documents where the **rendered page** a human approves says one thing and the **text layer** the AI agent parses says another, and it returns the values a human actually sees.
+TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, bank statements). It catches documents where the **rendered page** a human approves says one thing and the **text layer** the AI agent parses says another. It blocks the agent and returns the values a human actually sees.
 
-> GenHacks 2026, **AI, Agentic Systems, Cybersecurity & Dev Tools** track. Synthetic data only. Built with Claude Code.
+> GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic data only · built with Claude Code
 
-## The attack (hero scenario: AI Accounts Payable)
-A vendor invoice renders **$4,200 to account …8841**, and the human approver signs off. The AP agent reads the PDF's text layer, which says **$42,000** or the attacker's bank account, and pays that instead.
+![TwoFace demo: the human sees $4,200.00, the AI agent reads $42,000.00](docs/img/demo-invoice.png)
 
-Scenario #2 is a pay stub that shows **$2,400** net pay while the text layer says **$9,400**, which flips an AI loan underwriter from DENY to APPROVE.
+## The attack
+**Hero scenario: AI accounts payable.**
+- A vendor invoice *renders* **$4,200.00 to account …8841**, and the human approver signs off.
+- The AP agent never looks at the page. It reads the PDF's text layer, which says **$42,000.00** to the attacker's account, and pays it.
 
-### Why the attacker doesn't just edit the visible pixels
-Financial workflows have **dual review**. A human reviewer or auditor looks at the rendered PDF, and the AI agent parses the extracted text. If the visible number were changed, the human would catch it. Changing only the hidden layer gets the bad value past the human and into the AI.
+**Scenario 2: loan underwriting.**
+- A pay stub shows **$2,400.00** net pay.
+- A doctored font makes the text layer say **$9,400.00**, which flips an AI underwriter from DENY to APPROVE.
 
-### Why not just OCR everything?
-Pure OCR or a vision model alone silently misreads digits on clean documents and hides active attacks; it can't tell you anything is wrong. TwoFace uses **two signals**:
-- When the text layer and the rendered page **agree**, you get high-confidence values.
-- When they **disagree**, you get proof of intentional tampering, plus the human-visible value.
+**Why not just edit the visible number?** Financial workflows have **dual review**: a human or auditor checks the rendered page, while the AI agent parses the extracted text. Editing the visible number gets caught by the human. Editing only the layer the human never sees slips the bad value straight into the AI.
 
-## How it works: a 3-layer pipeline
-1. **Structural forensics (deterministic):** `pikepdf` + `PyMuPDF` check for render mode 3, opacity 0, white-on-white, tiny fonts, text outside the CropBox/MediaBox, clipping paths, `/OFF` optional-content groups, z-order overlays, `/ActualText`, and `/ToUnicode` or Type 3 font anomalies.
-2. **Targeted numeric crop OCR:** only financial tokens (amounts, totals, routing/account numbers, dates) are cropped, upscaled to 300–400 DPI, and read with Tesseract `--psm 7` using a numeric whitelist. Nothing else on the page is OCR'd.
-3. **Vision-LLM tiebreaker:** runs only on the tiny crop, and only when the text layer and OCR disagree *and* Layer 1 found no structural tampering. This removes Tesseract false positives on real-world tables and fonts.
+![Guard off: the agent pays $42,000. Guard on: blocked, with the human-visible values](docs/img/agent-guard.png)
 
-**Output:** field-level provenance (`human_sees`, `agent_reads`, `attack_type`, `bbox`), a verdict (PASS / REVIEW / BLOCK), and recovered safe values. It ships as:
-- a REST API
-- a drop-in Python wrapper
-- an **MCP server tool** (`verify_financial_pdf`) that agents can call before they act
+## Results
+Every number here comes from [`eval/results/report.md`](eval/results/report.md). Reproduce them with `python -m eval.run_eval --split all --ablation`.
 
-## Prior work and how TwoFace differs
-| Tool | Built for | Gap TwoFace fills |
+| What we measured | Result | 95% CI |
 |---|---|---|
-| **PhantomLint** | Hidden *prompts* in documents | It filters for prompt-like phrases and ignores numbers and punctuation, so a swapped `2`→`9` produces no phrase to find |
-| **Seenline** | Fuzzy text-vs-render matching | It allows about a 1-in-3 character difference per word, so `$2,400 → $9,400` slips through |
-| **TwoFace** | Financial fields fed to agents | **Zero-tolerance** numeric and account reconciliation, a decision-flip benchmark, and agent integration (MCP) |
+| Attacks blocked (72 docs: 8 hiding techniques × 3 doc types × 3) | **100%** (72/72) | 95–100% |
+| False alarms on **held-out real PDFs** (31 docs from repos we never tuned on) | **0%** (0/31) | 0–11% |
+| False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 1.8% (2/110, both REVIEW; **0 blocked**) | — |
+| Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
+| Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
+| Tampered fields where TwoFace recovered the true value | 91.4% | — |
+| Speed / memory | median 1.8 s per page, peak 341 MB (under the 512 MB budget) | — |
 
-Also building on: Split-View PDFs (arXiv 2606.15020), Purdue glyph remapping (IACR ePrint 2026/278), the hireEZ resume-injection study (USENIX Security 2026).
+The ablation shows why both layers matter:
 
-## Demo
-The demo has one-click scenarios: **Poisoned Invoice**, **Poisoned Pay Stub**, and **Real Benign Invoice** (tiny legal footnotes, which should produce zero false positives).
+| Layers on | Detection | False alarms |
+|---|---|---|
+| Layer 1 only (structural forensics) | 87.5% | 11.8% |
+| Layers 1 + 2 (+ targeted OCR) | **100%** | **1.8%** |
 
-It shows a forensic overlay: clickable red/green boxes on the rendered PDF showing what the human sees, what the agent reads, and the attack vector. You can also upload your own PDF (max 5 MB / 5 pages).
+Layer 1 alone misses every glyph-remap attack, because a lying font leaves no structural trace and only the pixels show it. It also over-flags honest scans, whose invisible OCR layer looks like an attack until the pixels confirm it.
 
-## Evaluation (~120 docs, hybrid)
-- **~70 synthetic attacks:** 3 doc types × 6 attack vectors, plus decision-flip rate with vs. without TwoFace.
-- **~50 real-world benign PDFs:** public sample invoices, IRS/ADP sample forms, scans and dense tables, used to measure false positives outside our own templates.
-- **Baselines:** PhantomLint and Seenline on the same set.
+Plain text extractors fall for these tricks: 7 of the 8 techniques fool pypdf, the loader LangChain uses by default, and 7 of 8 fool PyMuPDF. They miss different ones: pypdf ignores `/ActualText`, and PyMuPDF clips text outside the visible page. The per-technique table is in the report.
 
-## Limitations
-1. **Conventional forgery:** if an attacker edits *both* the visible pixels and the text layer, the layers agree. That is ordinary document fraud, which humans and existing tools already target.
-2. Severely degraded or low-DPI scans can make OCR ambiguous; these get a REVIEW verdict.
-3. It doesn't apply to vision-only pipelines that never read the PDF text layer.
+![Benchmark page](docs/img/benchmark.png)
 
-## Run
-```bash
-docker build -t twoface . && docker run --memory=512m -p 8000:8000 twoface
+## How it works
+```mermaid
+flowchart LR
+  PDF[Financial PDF] --> T[Text layer<br/>what the agent reads]
+  PDF --> R[Rendered page<br/>what a human sees]
+  T --> L1[Layer 1<br/>structural forensics]
+  T --> F[Find money, account,<br/>routing and date tokens]
+  F --> L2[Layer 2<br/>OCR just those crops]
+  R --> L2
+  L2 -->|disagree, no trick found| L3[Layer 3<br/>vision-LLM tiebreaker<br/>optional]
+  L1 --> REC[Reconcile each field<br/>zero tolerance]
+  L2 --> REC
+  L3 --> REC
+  REC --> V{Verdict}
+  V -->|PASS| A[Agent acts]
+  V -->|REVIEW / BLOCK| H[Human-visible values<br/>+ evidence]
 ```
 
-## Disclosure
-We used AI coding tools (Claude Code) and open-source libraries: PyMuPDF, pikepdf, Tesseract, FastAPI, React, and others listed in `requirements.txt` / `package.json`. MIT license.
+1. **Layer 1: structural forensics.** PyMuPDF's text trace, draw log and font table flag:
+   - invisible render mode 3, 0% opacity, and text the same colour as its background
+   - text under 2 pt, outside the visible page, clipped away, or in switched-off layers
+   - text covered by a later shape or image
+   - `/ActualText` overrides, Type 3 fonts, and look-alike or zero-width characters
+2. **Layer 2: targeted numeric OCR.** Only financial tokens are cropped and read: 400–600 DPI, Tesseract with a digit whitelist, table borders erased, and page rotation handled.
+   - **Re-read before accusing.** If OCR disagrees, TwoFace re-reads honest variants of the crop. If any of them shows the agent's value, the field is fine. Real attacks never re-read as the fake value; OCR noise on honest tables usually does.
+3. **Layer 3: vision-LLM tiebreaker** (optional, needs an API key). It sees only the tiny crop, and only when OCR disagrees and Layer 1 found no trick.
+4. **Verdict.**
+   - **BLOCK** if any field is confirmed different or hidden.
+   - **REVIEW** if a decision-critical field (total, balance, net pay, account, routing) can't be confirmed.
+   - **PASS** otherwise.
+
+**Why not just OCR everything?** OCR alone quietly misreads digits on honest documents, and it can never prove tampering. Two signals do better: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, the disagreement *is* the evidence, and TwoFace hands back what a human sees.
+
+## Use it
+```python
+from twoface import verify_pdf
+from twoface.wrapper import guard
+
+report = verify_pdf("invoice.pdf")      # Report: verdict, risk, per-field human_sees / agent_reads / attack_type / bbox
+print(report.verdict, report.summary)
+
+@guard("invoice")                        # the agent action only runs if TwoFace says PASS
+def pay_invoice(invoice): ...
+```
+- **REST:** `curl -F file=@invoice.pdf http://localhost:8000/api/verify`
+- **MCP:** `python -m mcp_server.server` exposes `verify_financial_pdf` to any MCP client (Claude Desktop, Claude Code). See [docs/MCP.md](docs/MCP.md).
+
+## Run it
+```bash
+pip install -r requirements.txt          # plus the tesseract-ocr system package
+cd web && npm ci && npm run build && cd ..
+uvicorn twoface.api:app --port 8000      # open http://localhost:8000
+
+# or with Docker (the same image we deploy)
+docker build -t twoface . && docker run --memory=512m -p 8000:8000 twoface
+
+pytest                                   # 77 tests
+python -m attacks.build_corpus --out data/corpus --seed 1337 --bases 3
+python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
+python -m eval.run_eval --split all --ablation
+```
+
+## Prior work and how TwoFace differs
+| Work | Focus | What TwoFace adds |
+|---|---|---|
+| **PhantomLint** | Hidden *prompts* in documents (text-vs-OCR diff, filtered to prompt-like phrases) | Numbers have no prompt-like phrase, so a `2`→`9` swap passes a phrase filter. TwoFace compares **numeric and account fields with zero tolerance**. |
+| **Seenline** | Fuzzy text-vs-render word matching | Fuzzy matching tolerates small character differences, which is exactly what `$2,400 → $9,400` is. TwoFace is exact on financial fields. |
+| Split-View PDFs (arXiv 2606.15020), Purdue glyph remapping (IACR ePrint 2026/278), hireEZ resume study (USENIX Sec 2026) | Catalogue the extraction gaps and attacks | A deployable guard for **financial agents**: field-level recovery, a decision-flip benchmark, and MCP/REST/decorator integration. |
+
+We haven't yet run PhantomLint or Seenline on our corpus; that head-to-head is next.
+
+## Limitations
+1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our two false alarms is a 150-DPI scan.
+3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
+
+Other honest notes:
+- Field recovery is 91%, not 100%: for some off-page tricks we can prove the hidden value exists but can't read the visible one.
+- Layer 3 was not used in the benchmark, because no API key was configured.
+- We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning.
+
+## Repo map
+| Path | What |
+|---|---|
+| `twoface/` | Detector: `tokens`, `fields`, `layer1_structural`, `layer2_numeric_ocr`, `layer3_vision`, `reconcile`, `verdict`, `engine`, plus `api` (FastAPI) and `wrapper` |
+| `attacks/` | Synthetic invoice, pay-stub and bank-statement generator and the 8 hiding techniques |
+| `agents/` | Demo AP agent and underwriter (deterministic rules; optional LLM mode) |
+| `eval/` | Real-PDF fetchers, benchmark harness, metrics, results |
+| `web/` | React demo (split view, forensic overlay, guard ON/OFF, benchmark) |
+| `mcp_server/` | MCP tool `verify_financial_pdf` |
+| `samples/` | The three demo PDFs. Try them in your own AI tool. |
+| `CLAUDE.md`, `docs/` | Build spec, plan, two-agent workflow, API contract |
+
+## Ethics and disclosure
+- All attack documents are synthetic, with fictional people, companies and accounts. Routing numbers use the invalid `99` prefix.
+- Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them; the fetch scripts download them.
+- **AI tools:** built with Claude Code (Anthropic).
+- **Open-source libraries:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Pydantic, the MCP Python SDK, React, Vite.
+
+MIT License.

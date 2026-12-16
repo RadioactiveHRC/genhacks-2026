@@ -2,6 +2,15 @@
 
 ⚠️ **Deadline:** the rules page says submissions close **Dec 26, 12:00 AM ET** (the end of Dec 25). The overview header shows 5:00 PM EST Dec 26. We plan for the **earlier** one and submit **Dec 25**.
 
+## Status (updated Dec 16)
+- ✅ **MVP built** on branch `mvp`. That covers the 3-layer engine, 8 attack techniques, the demo agents, the API, the web demo, the MCP tool, Docker, and 77 passing tests.
+- ✅ **Go/no-go passed.** All 72 attacks are blocked; false alarms are 0/31 on held-out real PDFs and 2/110 across all benign docs (both REVIEW, none blocked). Peak memory is 341 MB. Full numbers are in `eval/results/report.md`.
+- ⏭️ **Next:**
+  - deploy the Docker image to Deployxa and test it at 512 MB
+  - run the PhantomLint/Seenline baselines
+  - optionally add a vision key to measure Layer 3
+  - write the video script and Devpost page (Dec 23–24)
+
 ## Owners
 | Area | Owner |
 |---|---|
