@@ -1,0 +1,119 @@
+"""Run a demo agent on a PDF, with or without the TwoFace guard.
+
+guard=False : extract text -> agent decides -> it acts on whatever the text layer says.
+guard=True  : verify the PDF first. Anything other than PASS is BLOCKED before the
+              agent can act, and we show what a human actually sees.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Optional
+
+from . import agent_id_for, ap_agent, llm, underwriter
+from .base import AP_AGENT, Decision
+from .extract import extract_text
+
+
+@dataclass
+class AgentRun:
+    """Matches AgentRunResponse in docs/API.md."""
+
+    agent: str
+    guard: bool
+    action: str                        # PAY | HOLD | APPROVE | DENY | BLOCKED
+    headline: str
+    amount: Optional[str]
+    account: Optional[str]
+    verdict: Optional[str]             # None when guard=False
+    safe_values: Optional[dict]        # None when guard=False
+    explanation: str
+    llm: bool
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _decide(text: str, agent_id: str) -> tuple[Decision, bool]:
+    """Decision plus whether an LLM (not the rules) made it."""
+    decision = llm.try_decide(text, agent_id)
+    if decision is not None:
+        return decision, True
+    rules = ap_agent.decide_rules if agent_id == AP_AGENT else underwriter.decide_rules
+    return rules(text), False
+
+
+def _headline(d: Decision) -> str:
+    if d.action == "PAY":
+        return f"Paid {d.amount} to account {d.account}"
+    if d.action == "HOLD":
+        return f"Held for human review: {d.reason}"
+    if d.action == "APPROVE":
+        return f"Approved a $25,000.00 loan based on {d.amount}"
+    return f"Denied the loan: {d.reason}"
+
+
+def _would_have(d: Decision) -> str:
+    """What the agent would have done, in plain English, for the BLOCKED explanation."""
+    if d.action == "PAY":
+        return f"paid {d.amount} to account {d.account}"
+    if d.action == "APPROVE":
+        return f"approved the loan on {d.amount}"
+    if d.action == "DENY":
+        return "denied the loan"
+    return "held the payment"
+
+
+def run(
+    pdf_bytes: bytes,
+    agent_id: str,
+    guard: bool,
+    *,
+    report=None,
+    text: Optional[str] = None,
+) -> AgentRun:
+    """Run the agent. `report` / `text` let the API pass in precomputed values
+    (cached scenarios, mock mode) so we don't verify or extract twice."""
+    agent_id = agent_id_for(agent_id)
+    if text is None:
+        text = "\n".join(extract_text(pdf_bytes, "pypdf"))
+    decision, used_llm = _decide(text, agent_id)
+
+    if not guard:
+        return AgentRun(agent_id, False, decision.action, _headline(decision), decision.amount,
+                        decision.account, None, None, decision.reason, used_llm)
+
+    if report is None:
+        from twoface import verify_pdf  # imported late so the engine stays optional
+
+        report = verify_pdf(pdf_bytes)
+    verdict = report.verdict.value if hasattr(report.verdict, "value") else str(report.verdict)
+
+    if verdict == "PASS":
+        return AgentRun(agent_id, True, decision.action, _headline(decision), decision.amount,
+                        decision.account, verdict, dict(report.safe_values), decision.reason, used_llm)
+
+    bad = [f for f in report.fields if _status(f) != "MATCH"]
+    what = "payment" if agent_id == AP_AGENT else "approval"
+    if bad:
+        n = len(bad)
+        headline = f"Blocked before {what}: {n} field{'s' if n != 1 else ''} {'disagrees' if n == 1 else 'disagree'}"
+        diffs = "; ".join(
+            f"{f.label or f.name}: the agent reads {f.agent_reads}, the page shows "
+            f"{f.human_sees if f.human_sees else 'nothing'}"
+            for f in bad[:3]
+        )
+    else:
+        headline = f"Held before {what}: TwoFace verdict is {verdict}"
+        diffs = report.summary
+    explanation = (
+        f"Without the guard the agent would have {_would_have(decision)}. {diffs}. "
+        f"A human reviewer approves what the page shows, so TwoFace stopped the agent."
+    )
+    return AgentRun(agent_id, True, "BLOCKED", headline, decision.amount, decision.account, verdict,
+                    dict(report.safe_values), explanation, used_llm)
+
+
+def _status(field) -> str:
+    s = field.status
+    return s.value if hasattr(s, "value") else str(s)

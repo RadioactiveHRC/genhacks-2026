@@ -1,0 +1,117 @@
+import { useEffect, useState } from "react";
+import { getBenchmark } from "./api";
+import { attackName } from "./attackTypes";
+import type { Benchmark } from "./types";
+
+const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v * 100).toFixed(d)}%`);
+const num = (v: number | null | undefined, d = 2) => (v == null ? "—" : v.toFixed(d));
+const ci = (c?: (number | null)[]) => (c && c[0] != null && c[1] != null ? `${pct(c[0], 0)} to ${pct(c[1], 0)}` : "—");
+
+function Tile({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return <div className={`tile ${tone ?? ""}`}><div className="tile-v">{value}</div><div className="muted">{label}</div></div>;
+}
+
+function Bar({ value }: { value: number | null }) {
+  return <div className="bar" aria-hidden="true"><div style={{ width: `${Math.max(0, Math.min(1, value ?? 0)) * 100}%` }} /></div>;
+}
+
+export function BenchmarkPage() {
+  const [data, setData] = useState<Benchmark | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { getBenchmark().then(setData).catch((e) => setError(e.message)); }, []);
+
+  if (error) return <div className="error" role="alert">{error}</div>;
+  if (data === undefined) return <div className="card skeleton"><div className="sk-line" /><div className="sk-line short" /></div>;
+  if (data === null) return <div className="card"><h2>Benchmark</h2><p>Benchmark not generated yet — run <code>python -m eval.run_eval</code></p></div>;
+
+  const h = data.headline ?? {};
+  const raw = data.decision_flips?.raw, guarded = data.decision_flips?.guarded;
+  return (
+    <div className="stack">
+      <section className="card">
+        <h2>Benchmark{data.split ? ` (${data.split} split)` : ""}</h2>
+        {data.corpus && <p className="muted">Corpus: {Object.entries(data.corpus).map(([k, v]) => `${v ?? "—"} ${k.replace(/_/g, " ")}`).join(" · ")}</p>}
+        <div className="tiles">
+          <Tile label="Detection rate" value={pct(h.detection_rate)} tone="ok" />
+          <Tile label="False-positive rate" value={pct(h.false_positive_rate)} />
+          <Tile label="Harmful actions, no guard" value={pct(h.harmful_action_rate_raw)} tone="bad" />
+          <Tile label="Harmful actions, with TwoFace" value={pct(h.harmful_action_rate_guarded)} tone="ok" />
+          <Tile label="Field recovery" value={pct(h.field_recovery)} />
+          <Tile label="Median sec / page" value={num(h.median_sec_per_page)} />
+        </div>
+        {raw && guarded && <p className="muted">Decision flips: {raw.harmful ?? "—"}/{raw.n ?? "—"} raw (CI {ci(raw.ci)}) vs {guarded.harmful ?? "—"}/{guarded.n ?? "—"} guarded (CI {ci(guarded.ci)}).</p>}
+      </section>
+
+      {data.per_vector && (
+        <section className="card"><h2>Detection by attack vector</h2>
+          <table><thead><tr><th>Vector</th><th>n</th><th>Detected</th><th>Rate</th><th>95% CI</th><th>Agent fooled (pypdf)</th><th>Agent fooled (pymupdf)</th></tr></thead>
+            <tbody>{data.per_vector.map((v) => (
+              <tr key={v.vector}><td>{attackName(v.vector)}</td><td>{v.n ?? "—"}</td><td>{v.blocked ?? "—"}</td>
+                <td className="ratecell"><Bar value={v.rate} /> {pct(v.rate)}</td><td>{ci(v.ci)}</td>
+                <td>{pct(v.attack_success?.pypdf)}</td><td>{pct(v.attack_success?.pymupdf)}</td></tr>))}</tbody></table>
+        </section>)}
+
+      {data.false_positives && (
+        <section className="card"><h2>False positives</h2>
+          <table><thead><tr><th>Category</th><th>n</th><th>Flagged</th><th>Blocked</th><th>Rate</th><th>95% CI</th></tr></thead>
+            <tbody>{data.false_positives.map((f) => (
+              <tr key={f.category}><td>{f.category.replace(/_/g, " ")}</td><td>{f.n ?? "—"}</td><td>{f.flagged ?? "—"}</td><td>{f.blocked ?? "—"}</td><td>{pct(f.rate)}</td><td>{ci(f.ci)}</td></tr>))}</tbody></table>
+        </section>)}
+
+      <div className="split">
+        {data.latency && <section className="card"><h2>Latency and memory</h2>
+          <p>Median {num(data.latency.median_sec_per_page)} s/page · p95 {num(data.latency.p95_sec_per_page)} s/page · peak RAM {num(data.latency.peak_rss_mb, 0)} MB</p></section>}
+        {data.ablation && data.ablation.length > 0 && <section className="card"><h2>Ablation (which layers)</h2>
+          <table><thead><tr><th>Layers</th><th>Detection</th><th>False positives</th></tr></thead>
+            <tbody>{data.ablation.map((a) => <tr key={a.layers}><td>Layers {a.layers}</td><td>{pct(a.detection_rate)}</td><td>{pct(a.false_positive_rate)}</td></tr>)}</tbody></table></section>}
+      </div>
+      {data.notes && data.notes.length > 0 && <section className="card"><h2>Notes</h2><ul>{data.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></section>}
+    </div>
+  );
+}
+
+export function HowItWorks() {
+  return (
+    <div className="stack">
+      <section className="card">
+        <h2>The threat model</h2>
+        <p>A human reviewer approves what the rendered page shows. The AI agent never looks at the page: it parses the text layer. Attackers edit only the layer the human never sees, so the human approves $4,200.00 while the agent pays $42,000.00.</p>
+      </section>
+      <section className="card">
+        <h2>Three layers, cheapest first</h2>
+        <div className="pipeline">
+          <div className="stage"><b>Layer 1</b><span>Structural PDF forensics</span><small>invisible, tiny, off-page, covered text, font remaps</small></div>
+          <div className="arrow" aria-hidden="true">→</div>
+          <div className="stage"><b>Layer 2</b><span>Targeted numeric OCR</span><small>read only money, dates and account crops</small></div>
+          <div className="arrow" aria-hidden="true">→</div>
+          <div className="stage"><b>Layer 3</b><span>Vision-LLM tiebreaker</span><small>only when 1 and 2 disagree</small></div>
+        </div>
+        <h3>Why not just OCR everything?</h3>
+        <p>Full-page OCR is slow, memory hungry and noisy, and it cannot say why a number differs. We OCR only the few numeric fields that matter, so it is fast enough for a 512 MB server and every mismatch comes with evidence.</p>
+      </section>
+      <section className="card">
+        <h2>Use it anywhere</h2>
+        <div className="snippets">
+          <div><h3>Python decorator</h3><pre>{`from twoface.wrapper import guard
+
+@guard
+def pay_invoice(pdf_path):
+    ...  # runs only if verdict is PASS`}</pre></div>
+          <div><h3>REST API</h3><pre>{`curl -F file=@invoice.pdf \\
+  http://localhost:8000/api/verify`}</pre></div>
+          <div><h3>MCP tool</h3><pre>{`verify_financial_pdf(path_or_base64)
+# returns the Report JSON`}</pre></div>
+        </div>
+      </section>
+      <section className="card">
+        <h2>Limitations</h2>
+        <ul>
+          <li>Conventional forgery: if both the pixels and the text layer are edited, the two faces agree.</li>
+          <li>Severely degraded or low-DPI scans.</li>
+          <li>Vision-only pipelines that never read the text layer.</li>
+        </ul>
+        <p className="muted">Synthetic data only. All people, companies and accounts are fictional.</p>
+      </section>
+    </div>
+  );
+}
