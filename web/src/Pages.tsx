@@ -7,6 +7,14 @@ const pct = (v: number | null | undefined, d = 1) => (v == null ? "—" : `${(v 
 const num = (v: number | null | undefined, d = 2) => (v == null ? "—" : v.toFixed(d));
 const ci = (c?: (number | null)[]) => (c && c[0] != null && c[1] != null ? `${pct(c[0], 0)} to ${pct(c[1], 0)}` : "—");
 
+// Plain-English names for the benign categories in summary.json.
+const CATEGORY_LABEL: Record<string, string> = {
+  clean_twin: "Clean twins of the attacked docs (synthetic)",
+  hard_benign: "Tricky but honest docs (scans, footnotes, white-on-dark)",
+  real_benign: "Real public PDFs (tuning set)",
+  real_benign_holdout: "Real public PDFs, held out (never used for tuning)",
+};
+
 function Tile({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return <div className={`tile ${tone ?? ""}`}><div className="tile-v">{value}</div><div className="muted">{label}</div></div>;
 }
@@ -29,11 +37,13 @@ export function BenchmarkPage() {
   return (
     <div className="stack">
       <section className="card">
-        <h2>Benchmark{data.split ? ` (${data.split} split)` : ""}</h2>
+        <h2>Benchmark</h2>
         {data.corpus && <p className="muted">Corpus: {Object.entries(data.corpus).map(([k, v]) => `${v ?? "—"} ${k.replace(/_/g, " ")}`).join(" · ")}</p>}
         <div className="tiles">
           <Tile label="Detection rate" value={pct(h.detection_rate)} tone="ok" />
-          <Tile label="False-positive rate" value={pct(h.false_positive_rate)} />
+          {h.false_positive_rate_holdout != null
+            ? <Tile label="False alarms on held-out real PDFs" value={pct(h.false_positive_rate_holdout)} />
+            : <Tile label="False-positive rate" value={pct(h.false_positive_rate)} />}
           <Tile label="Harmful actions, no guard" value={pct(h.harmful_action_rate_raw)} tone="bad" />
           <Tile label="Harmful actions, with TwoFace" value={pct(h.harmful_action_rate_guarded)} tone="ok" />
           <Tile label="Field recovery" value={pct(h.field_recovery)} />
@@ -55,7 +65,7 @@ export function BenchmarkPage() {
         <section className="card"><h2>False positives</h2>
           <table><thead><tr><th>Category</th><th>n</th><th>Flagged</th><th>Blocked</th><th>Rate</th><th>95% CI</th></tr></thead>
             <tbody>{data.false_positives.map((f) => (
-              <tr key={f.category}><td>{f.category.replace(/_/g, " ")}</td><td>{f.n ?? "—"}</td><td>{f.flagged ?? "—"}</td><td>{f.blocked ?? "—"}</td><td>{pct(f.rate)}</td><td>{ci(f.ci)}</td></tr>))}</tbody></table>
+              <tr key={f.category}><td>{CATEGORY_LABEL[f.category] ?? f.category.replace(/_/g, " ")}</td><td>{f.n ?? "—"}</td><td>{f.flagged ?? "—"}</td><td>{f.blocked ?? "—"}</td><td>{pct(f.rate)}</td><td>{ci(f.ci)}</td></tr>))}</tbody></table>
         </section>)}
 
       <div className="split">
@@ -84,22 +94,22 @@ export function HowItWorks() {
           <div className="arrow" aria-hidden="true">→</div>
           <div className="stage"><b>Layer 2</b><span>Targeted numeric OCR</span><small>read only money, dates and account crops</small></div>
           <div className="arrow" aria-hidden="true">→</div>
-          <div className="stage"><b>Layer 3</b><span>Vision-LLM tiebreaker</span><small>only when 1 and 2 disagree</small></div>
+          <div className="stage"><b>Layer 3</b><span>Vision-LLM tiebreaker</span><small>only when OCR disagrees and Layer 1 found no trick</small></div>
         </div>
         <h3>Why not just OCR everything?</h3>
-        <p>Full-page OCR is slow, memory hungry and noisy, and it cannot say why a number differs. We OCR only the few numeric fields that matter, so it is fast enough for a 512 MB server and every mismatch comes with evidence.</p>
+        <p>Because OCR alone quietly misreads digits on honest documents, and it can never tell you a document was tampered with. TwoFace uses two signals: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, that disagreement is itself the proof of tampering, and TwoFace returns the value a human actually sees. It also OCRs only the few numbers that matter, so it fits on a 512 MB server.</p>
       </section>
       <section className="card">
         <h2>Use it anywhere</h2>
         <div className="snippets">
           <div><h3>Python decorator</h3><pre>{`from twoface.wrapper import guard
 
-@guard
-def pay_invoice(pdf_path):
-    ...  # runs only if verdict is PASS`}</pre></div>
+@guard("invoice")
+def pay_invoice(invoice):
+    ...  # runs only if TwoFace says PASS`}</pre></div>
           <div><h3>REST API</h3><pre>{`curl -F file=@invoice.pdf \\
   http://localhost:8000/api/verify`}</pre></div>
-          <div><h3>MCP tool</h3><pre>{`verify_financial_pdf(path_or_base64)
+          <div><h3>MCP tool</h3><pre>{`verify_financial_pdf(path=..., pdf_base64=...)
 # returns the Report JSON`}</pre></div>
         </div>
       </section>
