@@ -1,0 +1,188 @@
+{
+  "mustangproject__103767-Invoice-2026-03-24-1.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "064c7b4928d69c5e6f4d640f23f0b3ce9ab6e309f7c061de48225897f5a5506c",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/validator/src/test/resources/103767-Invoice-2026-03-24-1.pdf"
+  },
+  "mustangproject__B03_01_Taxifahrt_fx.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "9a219db793381ee3fe82b7ece0e5a7273d726b81cac282ac704830dbcc2ac525",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/ZF252_Beispiele/2. BASIC/B03_Taxifahrt/B03_01_Taxifahrt_fx.pdf"
+  },
+  "mustangproject__E07_01_Einfach_negativePaymentDue_fx.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "8ceeb856e5b6871b66a75abd7a912c0166f0dfd2ea60f20a9a1b4384d9e68089",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/ZF252_Beispiele/3. EN16931/E07_Einfach_negativePaymentDue/E07_01_Einfach_negativePaymentDue_fx.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20170509_505.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "f6bb9d49def4ab4453b43812007b412ea88ae0709fac6502efa29147afc24584",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20170509_505.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20170509_505PDF14.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "8e1bd0841d1b0dea66a44e20fc1c35bd46bfb83acb62c2c1dcf9fe2b1c8f8cd2",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20170509_505PDF14.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20170509_505PDFA3.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "5d63ce889d6eb43c3249b74fecb4ae67641a280adf7552fef427086f9add57a7",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20170509_505PDFA3.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20170509_505blanko.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "8ad51b7edb295c06efbdd2c98417d3dfc0fdf390861c30ed8bf4c4d8deae4cd2",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20170509_505blanko.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20171118_506blanko.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "0b1c4d2d429401d405fab78c133aa774beeaf9887a11788808a79851028c1826",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20171118_506blanko.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20190610_507blanko.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "0f04ece04d5bac5104d017e6d9fae0ccbab5ed0827671a39f6d32ed44dcc4328",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20190610_507blanko.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20201121_508blanko.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "6fd91b9e3b47193c4a7d6ea4bc30b80d1fd3f9e2cf74f3300f66f16303157dc1",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20201121_508blanko.pdf"
+  },
+  "mustangproject__MustangGnuaccountingBeispielRE-20201121_508blankoA3.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "bc3bf849dfc0ffd8a4790de58ce2965162841feba8e94fccd840860b80005fe7",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/MustangGnuaccountingBeispielRE-20201121_508blankoA3.pdf"
+  },
+  "mustangproject__X02_01_SubInvoiceLines_Buero_Material_Bsp3___fx.pdf": {
+    "repo": "ZUGFeRD/mustangproject",
+    "license": "Apache-2.0",
+    "sha256": "48a4c5eef2b91a90e06fa3bd54095c70c4ec517ba4beb7c636e109d88cf63629",
+    "url": "https://github.com/ZUGFeRD/mustangproject/blob/master/library/src/test/resources/ZF252_Beispiele/4. EXTENDED/X02_SubInvoiceLines_Buero_Material_Bsp3/X02_01_SubInvoiceLines_Buero_Material_Bsp3___fx.pdf"
+  },
+  "PyMuPDF__2201.00069.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "4f36ac3ca6684b3eb07efbac62b0e37b5b8af64d42e1592b987f1ae7271a79c5",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/2201.00069.pdf"
+  },
+  "PyMuPDF__chinese-tables.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "a4fc0ee8f0493ac8deb936e40777663c6e4cfa368244f640822971bccd84cf90",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/chinese-tables.pdf"
+  },
+  "PyMuPDF__github_sample.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "56ce768eb891e564d0335e1ae33ac5539823ec35a0465c16e7a328e567d5e37b",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/github_sample.pdf"
+  },
+  "PyMuPDF__has-bad-fonts.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "758cec2d32cc7d6e37ff30391932cdd097a512ed9d961145d040b28551916e5c",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/has-bad-fonts.pdf"
+  },
+  "PyMuPDF__test-4503.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "9619f79f93d61df169a612820ff66251045f1d4ab6b67590975682cb0712ca76",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test-4503.pdf"
+  },
+  "PyMuPDF__test2182.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "12eccc32442ad0cc1e7cd214300c42f2e6c2ef99d15bf16a45fc3d11b8d6e8ba",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test2182.pdf"
+  },
+  "PyMuPDF__test_2108.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "fc144c8663a27db30150dc2c7d1d52d64c46215253c2082265b718eca1cedb9c",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test_2108.pdf"
+  },
+  "PyMuPDF__test_2533.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "a4fc0ee8f0493ac8deb936e40777663c6e4cfa368244f640822971bccd84cf90",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test_2533.pdf"
+  },
+  "PyMuPDF__test_2553-2.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "f68d21a511b874977154467a463116ddc1ec95f4620542d8a92ac599d8e492cc",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test_2553-2.pdf"
+  },
+  "PyMuPDF__test_2861.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "c396d55a05e45203054d821a94c8e00107635acc304f9171083315e50281d520",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test_2861.pdf"
+  },
+  "PyMuPDF__test_2979.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "7c794b820fa97ce3f3e26f9f6e08639eca8514d4b2a8f77eac1104ec05295d32",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test_2979.pdf"
+  },
+  "PyMuPDF__test_3062.pdf": {
+    "repo": "pymupdf/PyMuPDF",
+    "license": "see COPYING",
+    "sha256": "e313583f1385b28c7d1992438046e0e8df726b4084603c990ca73067241eed25",
+    "url": "https://github.com/pymupdf/PyMuPDF/blob/main/tests/resources/test_3062.pdf"
+  },
+  "docling__table_misidentified_as_form.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "7e8e895d8b1d97676bbddf4274fe83b0c17ce1f3238078d0d705392ef81256ff",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/pdf/sources/table_misidentified_as_form.pdf"
+  },
+  "docling__2305.03393v1-pg9.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "a07f5c34601ba2c234d898cbfaa9e29a7045996ccd82ccab3012516220a1f3a4",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/pdf/sources/2305.03393v1-pg9.pdf"
+  },
+  "docling__HTMLvOTSLv7.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "c2ccc4a79d89f245f95d9b70e373b5cdb70255969279a31f1cd3ecf90ae1dece",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/latex/sources/2305.03393/figs/HTMLvOTSLv7.pdf"
+  },
+  "docling__equations.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "5c8fbb9a3eb7a645e2db3cef2ad2c59c301b23c5e32bb069d1eefe2fa046b8fd",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/latex/sources/2501.00089/equations.pdf"
+  },
+  "docling__normal_4pages.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "ca9c83b1653221a66b30cdb543c1ef7b116827762ae65fca36b87b332532b51e",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/pdf/sources/normal_4pages.pdf"
+  },
+  "docling__pca-comparison.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "22ae75692ddaa4277bec69f7178506a4dafbd9f11e601a0d297194e836354eb0",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/latex/sources/2501.00089/pca-comparison.pdf"
+  },
+  "docling__text_document_01.odt.pdf": {
+    "repo": "DS4SD/docling",
+    "license": "MIT",
+    "sha256": "78d2b3e7ba14f3d506340ed6c37abe1e1db8a916d1487c1d8322f07b41080b81",
+    "url": "https://github.com/DS4SD/docling/blob/main/tests/data/odf/sources/text_document_01.odt.pdf"
+  }
+}

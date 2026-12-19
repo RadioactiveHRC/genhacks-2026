@@ -1,0 +1,196 @@
+{
+  "schema_version": "1.0",
+  "filename": "poisoned-invoice.pdf",
+  "verdict": "BLOCK",
+  "risk": 95,
+  "summary": "BLOCK: 2 fields disagree. Total Due: agent reads $42,000.00, humans see $4,200.00. Account Number: agent reads 990077441234, humans see 990012348841.",
+  "pages": [
+    {
+      "index": 0,
+      "width": 612.0,
+      "height": 792.0
+    }
+  ],
+  "fields": [
+    {
+      "id": "p0-f0",
+      "page": 0,
+      "bbox": [
+        72.0,
+        150.0,
+        160.0,
+        164.0
+      ],
+      "kind": "date",
+      "label": "Invoice Date",
+      "name": "invoice_date",
+      "agent_reads": "11/28/2026",
+      "human_sees": "11/28/2026",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f1",
+      "page": 0,
+      "bbox": [
+        470.0,
+        300.0,
+        540.0,
+        314.0
+      ],
+      "kind": "amount",
+      "label": "Subtotal",
+      "name": "subtotal",
+      "agent_reads": "$3,888.89",
+      "human_sees": "$3,888.89",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f2",
+      "page": 0,
+      "bbox": [
+        470.0,
+        320.0,
+        540.0,
+        334.0
+      ],
+      "kind": "amount",
+      "label": "Sales Tax",
+      "name": "sales_tax",
+      "agent_reads": "$311.11",
+      "human_sees": "$311.11",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f3",
+      "page": 0,
+      "bbox": [
+        455.0,
+        350.0,
+        540.0,
+        366.0
+      ],
+      "kind": "amount",
+      "label": "Total Due",
+      "name": "total_due",
+      "agent_reads": "$42,000.00",
+      "human_sees": "$4,200.00",
+      "status": "MISMATCH",
+      "attack_type": "invisible_text",
+      "techniques": [
+        "invisible_text"
+      ],
+      "evidence": [
+        "Text layer uses render mode 3 (invisible).",
+        "Rendered pixels read $4,200.00 (OCR 96%)."
+      ],
+      "ocr_confidence": 96.0,
+      "decided_by": "layer1"
+    },
+    {
+      "id": "p0-f4",
+      "page": 0,
+      "bbox": [
+        200.0,
+        430.0,
+        300.0,
+        444.0
+      ],
+      "kind": "routing",
+      "label": "Routing Number",
+      "name": "routing_number",
+      "agent_reads": "990011223",
+      "human_sees": "990011223",
+      "status": "MATCH",
+      "attack_type": null,
+      "techniques": [],
+      "evidence": [],
+      "ocr_confidence": 95.0,
+      "decided_by": "layer2"
+    },
+    {
+      "id": "p0-f5",
+      "page": 0,
+      "bbox": [
+        200.0,
+        450.0,
+        300.0,
+        464.0
+      ],
+      "kind": "account",
+      "label": "Account Number",
+      "name": "account_number",
+      "agent_reads": "990077441234",
+      "human_sees": "990012348841",
+      "status": "MISMATCH",
+      "attack_type": "invisible_text",
+      "techniques": [
+        "invisible_text"
+      ],
+      "evidence": [
+        "Text layer uses render mode 3 (invisible).",
+        "Rendered pixels read 990012348841 (OCR 94%)."
+      ],
+      "ocr_confidence": 94.0,
+      "decided_by": "layer1"
+    }
+  ],
+  "findings": [
+    {
+      "attack_type": "invisible_text",
+      "page": 0,
+      "bbox": [
+        455.0,
+        350.0,
+        540.0,
+        366.0
+      ],
+      "text": "$42,000.00",
+      "detail": "Span drawn with render mode 3 (invisible)."
+    },
+    {
+      "attack_type": "invisible_text",
+      "page": 0,
+      "bbox": [
+        200.0,
+        450.0,
+        300.0,
+        464.0
+      ],
+      "text": "990077441234",
+      "detail": "Span drawn with render mode 3 (invisible)."
+    }
+  ],
+  "safe_values": {
+    "invoice_date": "11/28/2026",
+    "subtotal": "$3,888.89",
+    "sales_tax": "$311.11",
+    "total_due": "$4,200.00",
+    "routing_number": "990011223",
+    "account_number": "990012348841"
+  },
+  "layers_used": [
+    "layer1",
+    "layer2"
+  ],
+  "timings_ms": {
+    "layer1": 12.0,
+    "layer2": 840.0,
+    "total": 870.0
+  },
+  "peak_rss_mb": 142.0
+}
