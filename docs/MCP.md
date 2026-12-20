@@ -5,7 +5,8 @@ before an agent acts on it.
 
 Tool: `verify_financial_pdf(path=None, pdf_base64=None) -> dict` (the `Report`, see `twoface/schema.py`).
 Call it before paying an invoice or approving a loan from a PDF. Act only on `verdict == "PASS"`;
-otherwise use `safe_values` (what a human sees) or ask a person.
+otherwise use `safe_values` (what a human sees) or ask a person. A field that is missing from
+`safe_values` could not be seen on the page (hidden, or OCR couldn't read it): ask a person for it.
 
 Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
 

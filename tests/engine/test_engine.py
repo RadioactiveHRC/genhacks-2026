@@ -79,6 +79,20 @@ def test_hidden_when_nothing_visible():
     r = verify_pdf(pdfs.build(painter))
     f = total(r)
     assert r.verdict == Verdict.BLOCK and f.status == FieldStatus.HIDDEN and f.human_sees is None
+    assert "total_due" not in r.safe_values  # nobody can see it, so there is no safe value to offer
+
+
+def test_ocr_failure_never_passes_or_offers_the_text_layer(monkeypatch):
+    """If Tesseract is missing or crashes, fail closed: no PASS, and no unseen value in safe_values."""
+    from twoface import layer2_numeric_ocr
+
+    def crashed(*args, **kwargs):
+        raise RuntimeError("tesseract crashed")
+
+    monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
+    r = verify_pdf(pdfs.build(pdfs.invisible))
+    assert r.verdict != Verdict.PASS
+    assert "$42,000.00" not in r.safe_values.values()
 
 
 def test_homoglyph_zero_width_account():

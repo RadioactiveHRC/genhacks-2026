@@ -100,7 +100,9 @@ class Report(BaseModel):
     fields: list[FieldResult]
     findings: list[Finding]
     safe_values: dict[str, str] = Field(
-        description="name -> the value a human sees (the agent's value when they MATCH)."
+        description="name -> the value a human sees (the agent's value when they MATCH). A field "
+        "with no human-visible value (HIDDEN, or OCR couldn't read it) is left out, never filled "
+        "with the agent's value."
     )
     layers_used: list[str] = Field(description='e.g. ["layer1", "layer2"].')
     timings_ms: dict[str, float] = Field(default_factory=dict)
