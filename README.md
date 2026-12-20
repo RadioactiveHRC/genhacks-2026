@@ -22,7 +22,7 @@ TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, 
 ![Guard off: the agent pays $42,000. Guard on: blocked, with the human-visible values](docs/img/agent-guard.png)
 
 ## Results
-Every number here comes from [`eval/results/report.md`](eval/results/report.md). Reproduce them with `python -m eval.run_eval --split all --ablation`.
+Every number here comes from [`eval/results/report.md`](eval/results/report.md), except the first row's 95–100%, which is the Wilson interval for 72/72 (the report gives intervals per technique). Reproduce them with `python -m eval.run_eval --split all --ablation`. The table reproduces exactly inside our Docker image (Tesseract 5.5.0; checked on amd64 and arm64). Other Tesseract builds read a few faint crops differently: with Homebrew's Tesseract 5.5.6 on macOS, 3 of the 50 tuning PDFs flip from PASS (2 to REVIEW, 1 to BLOCK), while the held-out set stays at 0/31.
 
 | What we measured | Result | 95% CI |
 |---|---|---|
@@ -113,10 +113,10 @@ python -m eval.run_eval --split all --ablation
 | Work | Focus | What TwoFace adds |
 |---|---|---|
 | **PhantomLint** | Hidden *prompts* in documents (text-vs-OCR diff, filtered to prompt-like phrases) | Numbers have no prompt-like phrase, so a `2`→`9` swap passes a phrase filter. TwoFace compares **numeric and account fields with zero tolerance**. |
-| **Seenline** | Fuzzy text-vs-render word matching | Fuzzy matching tolerates small character differences, which is exactly what `$2,400 → $9,400` is. TwoFace is exact on financial fields. |
+| **Seenline** | Static scan for hidden text (invisible, tiny, off-page); an optional `--verify` mode OCRs the page | Its OCR check skips words that contain digits, so a changed amount is never compared with the pixels. TwoFace OCRs exactly the financial fields, with zero tolerance. |
 | Split-View PDFs (arXiv 2606.15020), Purdue glyph remapping (IACR ePrint 2026/278), hireEZ resume study (USENIX Sec 2026) | Catalogue the extraction gaps and attacks | A deployable guard for **financial agents**: field-level recovery, a decision-flip benchmark, and MCP/REST/decorator integration. |
 
-We haven't yet run PhantomLint or Seenline on our corpus; that head-to-head is next.
+We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its own Python < 3.13 environment with PyTorch, spaCy and llm-guard, and Seenline needs Node 24. That head-to-head is next.
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
