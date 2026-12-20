@@ -15,6 +15,7 @@ import json
 import os
 import re
 import resource
+import sys
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -268,7 +269,8 @@ def summarize(records: list[dict], split: str, notes: list[str]) -> dict:
     recov = [x for r in attacks for x in r.get("fields_recovered", [])]
     secs = [r["detector"]["sec_per_page"] for r in records if detector_ok(r)]
     rss = [r["detector"]["peak_rss_mb"] for r in records if detector_ok(r) and r["detector"].get("peak_rss_mb")]
-    peak = max(rss) if rss else round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    per_mb = 1024 * 1024 if sys.platform == "darwin" else 1024  # macOS reports bytes, Linux KB
+    peak = max(rss) if rss else round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / per_mb, 1)
     latency = {"median_sec_per_page": median(secs), "p95_sec_per_page": percentile(secs, 95),
                "peak_rss_mb": peak}
     notes.append("per_vector.rate = BLOCK rate; flagged = BLOCK or REVIEW. false_positives.rate = verdict != PASS.")

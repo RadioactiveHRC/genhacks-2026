@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import resource
+import sys
 import time
 from typing import Callable, Optional, Union
 
@@ -65,8 +66,9 @@ def _layers() -> set[str]:
 
 
 def _peak_rss_mb() -> float:
-    kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    return round(kb / 1024.0, 1)  # Linux reports KB
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    per_mb = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0  # macOS reports bytes, Linux KB
+    return round(peak / per_mb, 1)
 
 
 def _disagrees(cand, ocr) -> bool:
