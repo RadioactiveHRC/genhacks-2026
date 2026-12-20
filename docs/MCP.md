@@ -14,19 +14,22 @@ Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
 {
   "mcpServers": {
     "twoface": {
-      "command": "python",
+      "command": "/path/to/genhacks-2026/.venv/bin/python",
       "args": ["-m", "mcp_server.server"],
-      "cwd": "/path/to/genhacks-2026"
+      "env": {
+        "PYTHONPATH": "/path/to/genhacks-2026",
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+      }
     }
   }
 }
 ```
+Use the Python you installed `requirements.txt` into (here, a venv in the repo). Claude Desktop doesn't start the server in the repo folder, so `PYTHONPATH` is what lets `-m mcp_server.server` find the code. An app started from the Dock also doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and every PDF comes back REVIEW.
 
 ## Claude Code
 ```bash
-claude mcp add twoface -- python -m mcp_server.server
+claude mcp add twoface -e PYTHONPATH=/path/to/genhacks-2026 -- /path/to/genhacks-2026/.venv/bin/python -m mcp_server.server
 ```
-(run it from the repo root, or use an absolute interpreter path and set `PYTHONPATH` to the repo).
 
 ## Example
 Ask: "Verify /tmp/invoice.pdf with twoface, then tell me whether it is safe to pay."
