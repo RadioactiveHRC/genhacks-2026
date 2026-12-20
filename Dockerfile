@@ -30,4 +30,8 @@ USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
   CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT','8000'))" || exit 1
+# One Tesseract thread per process: each crop is one short line, so extra threads gain
+# nothing, and concurrent requests would otherwise each start one OpenMP thread per CPU.
+# Tesseract's docs recommend this setting whenever several Tesseract processes run at once.
+ENV OMP_THREAD_LIMIT=1
 CMD sh -c "uvicorn twoface.api:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"
