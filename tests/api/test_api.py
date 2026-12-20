@@ -53,6 +53,23 @@ def test_verify_upload_ok_and_rejections(client):
     assert client.post("/api/verify", files={"file": ("big.pdf", big, "application/pdf")}).status_code == 413
 
 
+@pytest.mark.parametrize("inches", [100, 200])
+def test_giant_page_gets_a_smaller_preview(client, inches):
+    """A tiny PDF with one huge page OOM-killed the 512 MB container (100 in) or hit MuPDF's
+    "Overly large image" 500 (200 in). Now its preview is rendered at a lower DPI instead."""
+    import base64
+    import struct
+
+    doc = pymupdf.open()
+    doc.new_page(width=inches * 72, height=inches * 72).insert_text((72, 72), "Total Due: $5.00")
+    r = client.post("/api/verify", files={"file": ("huge.pdf", doc.tobytes(), "application/pdf")})
+    assert r.status_code == 200
+    page = r.json()["pages"][0]
+    png = base64.b64decode(page["image"].split(",", 1)[1])
+    width, height = struct.unpack(">II", png[16:24])  # the PNG header's IHDR chunk
+    assert page["dpi"] < api.RENDER_DPI and width * height <= api.MAX_PAGE_PIXELS
+
+
 def test_agent_guard_off_and_on(client):
     off = client.post("/api/scenarios/poisoned-invoice/agent?guard=false").json()
     assert off["action"] == "PAY" and off["amount"] == "$42,000.00" and off["verdict"] is None
