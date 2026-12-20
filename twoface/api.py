@@ -313,7 +313,7 @@ async def agent_upload(
 @app.get("/api/benchmark")
 def benchmark() -> Response:
     if not BENCHMARK.exists():
-        raise HTTPException(404, "Benchmark not generated yet. Run: python -m eval.run_eval")
+        raise HTTPException(404, "Benchmark not generated yet. Run: python -m eval.run_eval --split all --ablation")
     return Response(BENCHMARK.read_text(), media_type="application/json")
 
 

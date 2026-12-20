@@ -30,7 +30,7 @@ export function BenchmarkPage() {
 
   if (error) return <div className="error" role="alert">{error}</div>;
   if (data === undefined) return <div className="card skeleton"><div className="sk-line" /><div className="sk-line short" /></div>;
-  if (data === null) return <div className="card"><h2>Benchmark</h2><p>Benchmark not generated yet — run <code>python -m eval.run_eval</code></p></div>;
+  if (data === null) return <div className="card"><h2>Benchmark</h2><p>Benchmark not generated yet — run <code>python -m eval.run_eval --split all --ablation</code></p></div>;
 
   const h = data.headline ?? {};
   const raw = data.decision_flips?.raw, guarded = data.decision_flips?.guarded;
@@ -54,11 +54,12 @@ export function BenchmarkPage() {
 
       {data.per_vector && (
         <section className="card"><h2>Detection by attack vector</h2>
-          <table><thead><tr><th>Vector</th><th>n</th><th>Detected</th><th>Rate</th><th>95% CI</th><th>Agent fooled (pypdf)</th><th>Agent fooled (pymupdf)</th></tr></thead>
+          <table><thead><tr><th>Vector</th><th>n</th><th>Detected</th><th>Rate</th><th>95% CI</th><th title="How often a plain pypdf text extraction returned the attacker's value">Fooled pypdf</th><th title="How often a plain PyMuPDF text extraction returned the attacker's value">Fooled PyMuPDF</th></tr></thead>
             <tbody>{data.per_vector.map((v) => (
               <tr key={v.vector}><td>{attackName(v.vector)}</td><td>{v.n ?? "—"}</td><td>{v.blocked ?? "—"}</td>
                 <td className="ratecell"><Bar value={v.rate} /> {pct(v.rate)}</td><td>{ci(v.ci)}</td>
                 <td>{pct(v.attack_success?.pypdf)}</td><td>{pct(v.attack_success?.pymupdf)}</td></tr>))}</tbody></table>
+          <p className="muted">Fooled = a plain text extractor, with no guard, read the attacker's value. Whether an agent then acted on it is the harmful-actions number above.</p>
         </section>)}
 
       {data.false_positives && (
@@ -90,9 +91,9 @@ export function HowItWorks() {
       <section className="card">
         <h2>Three layers, cheapest first</h2>
         <div className="pipeline">
-          <div className="stage"><b>Layer 1</b><span>Structural PDF forensics</span><small>invisible, tiny, off-page, covered text, font remaps</small></div>
+          <div className="stage"><b>Layer 1</b><span>Structural PDF forensics</span><small>invisible, tiny, off-page and covered text, /ActualText overrides</small></div>
           <div className="arrow" aria-hidden="true">→</div>
-          <div className="stage"><b>Layer 2</b><span>Targeted numeric OCR</span><small>read only money, dates and account crops</small></div>
+          <div className="stage"><b>Layer 2</b><span>Targeted numeric OCR</span><small>read only money, dates and account crops; this is what catches font glyph remaps</small></div>
           <div className="arrow" aria-hidden="true">→</div>
           <div className="stage"><b>Layer 3</b><span>Vision-LLM tiebreaker</span><small>only when OCR disagrees and Layer 1 found no trick</small></div>
         </div>
