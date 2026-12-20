@@ -1,5 +1,8 @@
 """API tests in mock mode (no engine needed)."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
@@ -75,3 +78,24 @@ def test_agent_upload(client):
 def test_benchmark_404(client, monkeypatch, tmp_path):
     monkeypatch.setattr(api, "BENCHMARK", tmp_path / "missing.json")
     assert client.get("/api/benchmark").status_code == 404
+
+
+@pytest.mark.parametrize("route", ["/api/verify", "/api/agent"])
+def test_site_answers_while_a_pdf_is_processing(client, monkeypatch, route):
+    started, release = threading.Event(), threading.Event()
+    real = api.extract_text
+
+    def slow(*args):
+        started.set()
+        release.wait(5)
+        return real(*args)
+
+    monkeypatch.setattr(api, "extract_text", slow)
+    with client, ThreadPoolExecutor() as pool:  # `with client` = one shared event loop, like uvicorn
+        upload = pool.submit(client.post, route, files={"file": ("a.pdf", make_pdf(), "application/pdf")})
+        assert started.wait(5)
+        try:
+            assert pool.submit(client.get, "/api/health").result(timeout=2).status_code == 200
+        finally:
+            release.set()
+        assert upload.result(timeout=10).status_code == 200

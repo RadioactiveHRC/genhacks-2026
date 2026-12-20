@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -51,6 +52,8 @@ app.add_middleware(
 _verify_cache: dict[str, dict] = {}
 _agent_cache: dict[tuple[str, bool], dict] = {}
 _pdf_cache: dict[str, bytes] = {}
+# PyMuPDF is not thread-safe, and one PDF at a time keeps us inside 512 MB.
+_pdf_lock = threading.RLock()
 
 
 # --------------------------------------------------------------------------- errors
@@ -78,8 +81,9 @@ def _engine_available() -> bool:
     if _engine_ok:
         return True
     try:
-        scenario_pdf(SCENARIOS[0]["id"])
-        verify_pdf(b"%PDF-1.4")
+        with _pdf_lock:
+            scenario_pdf(SCENARIOS[0]["id"])
+            verify_pdf(b"%PDF-1.4")
     except NotImplementedError:
         return False
     except Exception:  # noqa: BLE001 - any other error means the real code ran
@@ -170,12 +174,12 @@ def _check_pdf(pdf_bytes: bytes) -> None:
         raise TooManyPages(f"PDF has {count} pages; the limit is {MAX_PAGES}.")
 
 
-async def _read_upload(request: Request, file: UploadFile) -> bytes:
+def _read_upload(request: Request, file: UploadFile) -> bytes:
     """Read an upload, enforcing the 5 MB cap by header AND by real byte count."""
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_BYTES + _MULTIPART_SLACK:
         raise PDFTooLarge("File is larger than 5 MB.")
-    data = await file.read(MAX_BYTES + 1)  # never read more than the cap + 1 byte
+    data = file.file.read(MAX_BYTES + 1)  # never read more than the cap + 1 byte
     if len(data) > MAX_BYTES:
         raise PDFTooLarge("File is larger than 5 MB.")
     return data
@@ -257,7 +261,8 @@ def scenarios() -> list[dict]:
 @app.get("/api/scenarios/{scenario_id}/pdf")
 def scenario_pdf_route(scenario_id: str) -> Response:
     if scenario_id not in _pdf_cache:
-        _pdf_cache[scenario_id] = _scenario_assets(scenario_id)[0]
+        with _pdf_lock:
+            _pdf_cache[scenario_id] = _scenario_assets(scenario_id)[0]
     return Response(_pdf_cache[scenario_id], media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{scenario_id}.pdf"'})
 
@@ -266,35 +271,39 @@ def scenario_pdf_route(scenario_id: str) -> Response:
 def verify_scenario(scenario_id: str) -> dict:
     key = f"{scenario_id}|{_mock_mode()}"
     if key not in _verify_cache:
-        pdf, report, text, mock = _scenario_assets(scenario_id)
-        _pdf_cache[scenario_id] = pdf
-        _verify_cache[key] = _build_response(report, pdf, text, mock)
+        with _pdf_lock:
+            pdf, report, text, mock = _scenario_assets(scenario_id)
+            _pdf_cache[scenario_id] = pdf
+            _verify_cache[key] = _build_response(report, pdf, text, mock)
     return _verify_cache[key]
 
 
 @app.post("/api/verify")
-async def verify_upload(request: Request, file: UploadFile = File(...)) -> dict:
-    data = await _read_upload(request, file)
-    report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
-    return _build_response(report, data, text, mock)
+def verify_upload(request: Request, file: UploadFile = File(...)) -> dict:
+    # Plain `def`: FastAPI runs it in a thread, so a slow PDF never freezes other visitors.
+    data = _read_upload(request, file)
+    with _pdf_lock:
+        report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
+        return _build_response(report, data, text, mock)
 
 
 @app.post("/api/scenarios/{scenario_id}/agent")
 def agent_scenario(scenario_id: str, guard: bool = Query(False)) -> dict:
     key = (f"{scenario_id}|{_mock_mode()}", guard)
     if key not in _agent_cache:
-        scenario = _scenario(scenario_id)
-        pdf, report, text, mock = _scenario_assets(scenario_id)
-        run = guarded.run(pdf, scenario["agent"], guard, report=report, text="\n".join(text))
-        out = run.to_dict()
-        if mock:
-            out["mock"] = True
-        _agent_cache[key] = out
+        with _pdf_lock:
+            scenario = _scenario(scenario_id)
+            pdf, report, text, mock = _scenario_assets(scenario_id)
+            run = guarded.run(pdf, scenario["agent"], guard, report=report, text="\n".join(text))
+            out = run.to_dict()
+            if mock:
+                out["mock"] = True
+            _agent_cache[key] = out
     return _agent_cache[key]
 
 
 @app.post("/api/agent")
-async def agent_upload(
+def agent_upload(
     request: Request,
     file: UploadFile = File(...),
     agent: str = Query(AP_AGENT),
@@ -302,9 +311,10 @@ async def agent_upload(
 ) -> dict:
     if agent not in (AP_AGENT, UNDERWRITER):
         raise HTTPException(422, f"agent must be {AP_AGENT!r} or {UNDERWRITER!r}")
-    data = await _read_upload(request, file)
-    report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
-    out = guarded.run(data, agent, guard, report=report, text="\n".join(text)).to_dict()
+    data = _read_upload(request, file)
+    with _pdf_lock:
+        report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
+        out = guarded.run(data, agent, guard, report=report, text="\n".join(text)).to_dict()
     if mock:
         out["mock"] = True
     return out
