@@ -107,7 +107,7 @@ pytest                                   # the test suite (CI runs it on every P
 python scripts/smoke.py http://localhost:8000   # the deploy checks, against a running server
 python -m attacks.build_corpus --out data/corpus --seed 1337 --bases 3
 python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
-python -m eval.run_eval --split all --ablation
+python -m eval.run_eval --split all --ablation   # rewrites eval/results/; check `git diff` before committing
 ```
 
 ## Prior work and how TwoFace differs
