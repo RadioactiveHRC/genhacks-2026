@@ -6,9 +6,12 @@ Every builder returns PDF bytes of a one-page invoice-like document.
 from __future__ import annotations
 
 import io
+import random
+import re
 from pathlib import Path
 
 import pikepdf
+import pymupdf
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib.utils import ImageReader
@@ -231,3 +234,32 @@ def build_footnotes() -> bytes:
         for i, n in enumerate(notes):
             c.drawString(72, 120 - 10 * i, n)
     return build(clean, extra=extra)
+
+
+def build_picture_pages(pages: int = 1, side: int = 800) -> bytes:
+    """Pages that are one grainy picture with an amount printed on it, like a rough scan.
+    Synthetic (seed 1337). Each picture is `side` x `side` gray pixels, so MuPDF holds about
+    side * side bytes for it once the page has been drawn."""
+    rng = random.Random(1337)
+    grain = bytes(int(245 * 0.65 + v * 0.35) for v in range(256))  # light grain on white paper
+    doc = pymupdf.open()
+    for i in range(pages):
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, side, side, rng.randbytes(side * side).translate(grain), False)
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(page.rect, pixmap=pix)
+        page.insert_text((72, 102), f"Total Due: $1,25{i}.00", fontsize=12)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def mupdf_store_bytes() -> int:
+    """How many bytes MuPDF's store holds right now, from MuPDF's own debug report."""
+    buf = pymupdf.mupdf.fz_new_buffer(4096)
+    out = pymupdf.mupdf.FzOutput(buf)
+    pymupdf.mupdf.fz_debug_store(out)
+    pymupdf.mupdf.fz_close_output(out)
+    report = pymupdf.mupdf.fz_buffer_extract(buf).decode("latin-1")
+    found = re.search(r"max=\d+, size=(\d+)", report)
+    assert found, f"MuPDF no longer reports its store this way: rewrite this helper ({report[-200:]!r})"
+    return int(found.group(1))

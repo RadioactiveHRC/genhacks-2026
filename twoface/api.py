@@ -28,7 +28,7 @@ from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
 from twoface import __version__, verify_pdf
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
-from twoface.render import MAX_PAGE_PIXELS, capped_dpi
+from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache
 from twoface.schema import Report, Verdict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -186,20 +186,24 @@ def _mock_pdf(report: Report) -> bytes:
 def _render_pages(pdf_bytes: bytes) -> list[dict]:
     """Render each page to a PNG data URL, one page at a time (low memory)."""
     pages: list[dict] = []
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        for i, page in enumerate(doc):
-            # A giant page gets a smaller preview; the overlay is placed in page points, so it still lines up.
-            dpi = capped_dpi(page.rect, RENDER_DPI, MAX_PAGE_PIXELS)
-            pix = page.get_pixmap(dpi=dpi, alpha=False)
-            png = pix.tobytes("png")
-            pages.append({
-                "index": i,
-                "width": float(page.rect.width),
-                "height": float(page.rect.height),
-                "dpi": dpi,
-                "image": "data:image/png;base64," + base64.b64encode(png).decode(),
-            })
-            pix = None  # free the pixmap before the next page
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            for i, page in enumerate(doc):
+                # A giant page gets a smaller preview; the overlay is placed in page points, so it still lines up.
+                dpi = capped_dpi(page.rect, RENDER_DPI, MAX_PAGE_PIXELS)
+                pix = page.get_pixmap(dpi=dpi, alpha=False)
+                png = pix.tobytes("png")
+                pages.append({
+                    "index": i,
+                    "width": float(page.rect.width),
+                    "height": float(page.rect.height),
+                    "dpi": dpi,
+                    "image": "data:image/png;base64," + base64.b64encode(png).decode(),
+                })
+                pix = None  # free the pixmap before the next page
+                free_pdf_cache()  # and the pictures MuPDF decoded for this one
+    finally:
+        free_pdf_cache()  # also when a page fails: MuPDF keeps them after the document is closed
     return pages
 
 

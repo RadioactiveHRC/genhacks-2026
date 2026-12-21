@@ -25,7 +25,25 @@ def capped_dpi(rect: pymupdf.Rect, dpi: float, max_pixels: int) -> int:
     return max(1, int(dpi * (max_pixels / pixels) ** 0.5))
 
 
+def free_pdf_cache() -> None:
+    """Empty MuPDF's store: its cache of decoded pictures, fonts and other page resources.
+
+    MuPDF keeps what it decodes for the whole process, up to 256 MB, and closing the
+    document does not give it back. A Letter scan at 300 DPI is 25 MB once decoded, so each
+    big upload left the server a little fatter: at `docker run --memory=512m` it was killed
+    after about a dozen 5 MB uploads. PyMuPDF has no setting for a smaller store, so we empty
+    it after each page and each document. That costs little: an entry belongs to one
+    document, so only a later page of the same document could have used it again.
+
+    Call it while no other thread is using PyMuPDF (the API holds its PDF lock).
+    """
+    pymupdf.TOOLS.store_shrink(100)
+
+
 def render_page_png(pdf_bytes: bytes, index: int, dpi: int = 110) -> bytes:
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        page = doc[index]
-        return page.get_pixmap(dpi=capped_dpi(page.rect, dpi, MAX_PAGE_PIXELS), alpha=False).tobytes("png")
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            page = doc[index]
+            return page.get_pixmap(dpi=capped_dpi(page.rect, dpi, MAX_PAGE_PIXELS), alpha=False).tobytes("png")
+    finally:
+        free_pdf_cache()

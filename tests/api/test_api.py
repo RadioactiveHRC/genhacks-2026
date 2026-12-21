@@ -8,6 +8,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.engine.pdfs import build_picture_pages, mupdf_store_bytes
 from twoface import api
 
 
@@ -72,6 +73,35 @@ def test_giant_page_gets_a_smaller_preview(client, inches):
     png = base64.b64decode(page["image"].split(",", 1)[1])
     width, height = struct.unpack(">II", png[16:24])  # the PNG header's IHDR chunk
     assert page["dpi"] < api.RENDER_DPI and width * height <= api.MAX_PAGE_PIXELS
+
+
+def test_page_previews_leave_nothing_in_mupdfs_store(client, monkeypatch):
+    """The preview of each page is where most of a scan's memory went: MuPDF kept the decoded
+    picture after the document was closed (see free_pdf_cache)."""
+    at_page_start: list[int] = []
+    real = api.capped_dpi
+
+    def watched(*args):
+        at_page_start.append(mupdf_store_bytes())
+        return real(*args)
+
+    monkeypatch.setattr(api, "capped_dpi", watched)
+    pymupdf.TOOLS.store_shrink(100)
+    r = client.post("/api/verify", files={"file": ("scan.pdf", build_picture_pages(pages=3), "application/pdf")})
+    assert r.status_code == 200 and len(r.json()["pages"]) == 3
+    assert at_page_start == [0, 0, 0]  # the page before had been cleared away
+    assert mupdf_store_bytes() == 0
+
+
+def test_a_failed_preview_leaves_nothing_in_mupdfs_store(monkeypatch):
+    def fail_after_drawing(data, *args):
+        raise RuntimeError("the picture could not be encoded")
+
+    monkeypatch.setattr(api.base64, "b64encode", fail_after_drawing)
+    pymupdf.TOOLS.store_shrink(100)
+    with pytest.raises(RuntimeError):
+        api._render_pages(build_picture_pages())
+    assert mupdf_store_bytes() == 0
 
 
 def test_agent_guard_off_and_on(client):

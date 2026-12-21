@@ -7,9 +7,9 @@ import pytest
 from reportlab.pdfgen import canvas
 
 import pdfs
-from twoface import NotAPDF, PDFTooLarge, TooManyPages, verify_pdf
+from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
-from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi
+from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi, render_page_png
 from twoface.schema import FieldStatus, Report, Verdict
 
 
@@ -153,6 +153,62 @@ def test_giant_type_crop_stays_inside_the_memory_cap():
     img, ink = layer2._prepare(page, page.rect, dpi=layer2.SMALL_DPI)
     assert ink  # the digits are still there, just with fewer pixels each
     assert img.width * img.height <= 1.1 * MAX_CROP_PIXELS  # 10% slack for the white border
+
+
+def test_a_drawn_picture_stays_in_mupdfs_store_after_its_document_is_closed():
+    """Why free_pdf_cache exists. If MuPDF ever gives this memory back by itself, this test
+    fails, and the calls to free_pdf_cache can go."""
+    pymupdf.TOOLS.store_shrink(100)
+    with pymupdf.open(stream=pdfs.build_picture_pages(side=800), filetype="pdf") as doc:
+        doc[0].get_pixmap(dpi=110)
+    try:
+        assert pdfs.mupdf_store_bytes() >= 800 * 800  # the decoded picture, with no document left to use it
+    finally:
+        pymupdf.TOOLS.store_shrink(100)
+
+
+def test_a_checked_document_leaves_nothing_in_mupdfs_store(monkeypatch):
+    """Each big upload used to leave its decoded pictures behind; at 512 MB a dozen of them
+    got the server killed. The store must be empty before each page and after the document."""
+    at_page_start: list[int] = []
+    after_ocr: list[int] = []
+    real_tokens, real_read = engine.build_tokens, engine.read_candidate
+
+    def tokens(page):
+        at_page_start.append(pdfs.mupdf_store_bytes())
+        return real_tokens(page)
+
+    def read(page, cand):
+        out = real_read(page, cand)
+        after_ocr.append(pdfs.mupdf_store_bytes())
+        return out
+
+    monkeypatch.setattr(engine, "build_tokens", tokens)
+    monkeypatch.setattr(engine, "read_candidate", read)
+    pymupdf.TOOLS.store_shrink(100)
+    report = verify_pdf(pdfs.build_picture_pages(pages=3))
+    assert len(report.pages) == 3 and len(report.fields) == 3
+    assert len(after_ocr) == 3 and min(after_ocr) > 0  # each page did put something in the store
+    assert at_page_start == [0, 0, 0]  # and the page before it had been cleared away
+    assert pdfs.mupdf_store_bytes() == 0
+
+
+def test_a_failed_check_leaves_nothing_in_mupdfs_store(monkeypatch):
+    def fail_after_reading(page, cand):
+        layer2.read_candidate(page, cand)
+        raise RuntimeError("the check broke after a page was drawn")
+
+    monkeypatch.setattr(engine, "read_candidate", fail_after_reading)
+    pymupdf.TOOLS.store_shrink(100)
+    with pytest.raises(RuntimeError):
+        verify_pdf(pdfs.build_picture_pages())
+    assert pdfs.mupdf_store_bytes() == 0
+
+
+def test_render_page_png_leaves_nothing_in_mupdfs_store():
+    pymupdf.TOOLS.store_shrink(100)
+    assert render_page_png(pdfs.build_picture_pages(), 0).startswith(b"\x89PNG")
+    assert pdfs.mupdf_store_bytes() == 0
 
 
 def test_not_a_pdf(tmp_path):
