@@ -22,18 +22,22 @@ All routes are under `/api`. The built web app is served at `/`.
 | `GET /api/scenarios` | `SCENARIOS` list |
 | `GET /api/scenarios/{id}/pdf` | `application/pdf` (so judges can download the file and try it in other tools) |
 | `POST /api/scenarios/{id}/verify` | `VerifyResponse` |
-| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages or not a PDF; **503** if the server is busy (see below) |
+| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages or not a PDF; **503** if the server is busy; **408** if the upload takes too long to arrive (see below) |
 | `POST /api/scenarios/{id}/agent?guard=true\|false` | `AgentRunResponse` |
-| `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422** and **503** as `POST /api/verify` |
+| `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **503** and **408** as `POST /api/verify` |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |
 
-**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. When 3 uploads are already being checked or waiting, the next one does not join the queue: it gets **503** with a `Retry-After: 5` header and this body:
+**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
 
 ```json
 {"detail": "TwoFace is busy checking other PDFs. Try again in a few seconds."}
 ```
 
 Send the same upload again after a few seconds. The scenario routes and `GET /api/health` are never turned away.
+
+**Too large (413).** A request whose declared size is over the limit is refused the same way, before its file is read. A body sent in chunks names no size, so it is cut off as soon as it passes the limit. Both get the same **413** and body as a file that is just over 5 MB.
+
+**Too slow (408).** An upload has 120 seconds to arrive. After that it gets **408** with `{"detail": "The upload took too long to arrive. Try again."}`, so a connection that died half-way cannot hold a place in the queue.
 
 ```jsonc
 // VerifyResponse

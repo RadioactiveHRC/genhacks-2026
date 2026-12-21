@@ -1,5 +1,7 @@
 """API tests in mock mode (no engine needed)."""
 
+import asyncio
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -149,7 +151,7 @@ def test_site_answers_while_a_pdf_is_processing(client, monkeypatch, route):
         assert upload.result(timeout=10).status_code == 200
 
 
-# --- one PDF at a time: the queue of uploads, the size check before it, and /api/health
+# --- one PDF at a time: the queue of uploads, the gate in front of it, and /api/health
 
 
 class _SlowPdf:
@@ -237,6 +239,178 @@ def test_a_waiting_upload_is_not_read_into_memory(client, monkeypatch):
             slow.release.set()
         assert first.result(timeout=20).status_code == 200 and second.result(timeout=20).status_code == 200
         assert len(reads) == 2
+
+
+def _as_a_server_would(method: str, path: str, headers: dict[str, str], chunks=(), stall: float = 0.0,
+                       on_send=None) -> tuple[int, dict, dict, list[int]]:
+    """Call the app the way uvicorn does, with a body we hand over piece by piece.
+    Returns (status, response headers, JSON body, the sizes of the pieces the app asked for).
+    A piece that is the last one of a complete body is a tuple (bytes, "end"). When the pieces
+    run out, the client first goes quiet for `stall` seconds and then disconnects."""
+    pieces = iter(chunks)
+    taken: list[int] = []
+
+    async def receive():
+        piece = next(pieces, None)
+        if piece is None:
+            await asyncio.sleep(stall)
+            return {"type": "http.disconnect"}
+        last = isinstance(piece, tuple)
+        piece = piece[0] if last else piece
+        taken.append(len(piece))
+        return {"type": "http.request", "body": piece, "more_body": not last}
+
+    sent: list[dict] = []
+
+    async def send(message):
+        if on_send:
+            on_send(message)
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+             "client": ("127.0.0.1", 1234), "server": ("testserver", 80)}
+    asyncio.run(api.app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], {k.decode(): v.decode() for k, v in start["headers"]}, json.loads(body), taken
+
+
+_FORM = {"content-type": "multipart/form-data; boundary=xyz"}
+_FILE_PART = b'--xyz\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n'
+
+
+@pytest.mark.parametrize("route", ["/api/verify", "/api/agent"])
+def test_a_full_queue_refuses_an_upload_before_reading_it(monkeypatch, route):
+    """FastAPI takes in a whole upload before it calls the route, so the answer must come
+    from the gate in front: 40 uploads at once used to be 190 MB of temp files."""
+    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+    status, headers, body, taken = _as_a_server_would("POST", route, {**_FORM, "content-length": "4000000"},
+                                                      [_FILE_PART, b"%PDF-1.4"])
+    assert (status, body) == (503, {"detail": api.BUSY_MESSAGE})
+    assert headers["retry-after"] == str(api.RETRY_AFTER_SECONDS)
+    assert taken == []  # not one byte of the body was asked for
+    assert api._uploads.in_flight == api._uploads.limit  # and it took no place
+
+
+def test_a_body_declared_too_big_is_refused_before_reading_it(monkeypatch):
+    too_big = {**_FORM, "content-length": str(api.MAX_BODY_BYTES + 1)}
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", too_big, [_FILE_PART])
+    assert (status, body, taken) == (413, {"detail": api.TOO_LARGE_MESSAGE}, [])
+    assert api._uploads.in_flight == 0
+    # A full queue does not change the answer: "too large" will still be true on a retry.
+    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+    assert _as_a_server_would("POST", "/api/verify", too_big, [_FILE_PART])[0] == 413
+    monkeypatch.undo()
+    # The largest body that is allowed gets past the gate (and then fails as a broken form, not as "too large").
+    at_the_cap = {**_FORM, "content-length": str(api.MAX_BODY_BYTES)}
+    status, _, _, taken = _as_a_server_would("POST", "/api/verify", at_the_cap, [_FILE_PART])
+    assert status != 413 and taken == [len(_FILE_PART)]
+    assert api._uploads.in_flight == 0
+
+
+def test_a_body_with_no_declared_size_is_cut_off_at_the_cap():
+    """A chunked upload names no size, so only counting it as it arrives can stop it."""
+    megabyte = b"0" * (1024 * 1024)
+    endless = [_FILE_PART] + [megabyte] * 50
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"}, endless)
+    assert (status, body) == (413, {"detail": api.TOO_LARGE_MESSAGE})
+    assert api.MAX_BODY_BYTES < sum(taken) <= api.MAX_BODY_BYTES + len(megabyte)  # stopped at the first piece over the cap
+    assert api._uploads.in_flight == 0  # its place was given back
+    # A body of exactly the cap is not "too large" (it then fails as a form that never ends).
+    exactly = [_FILE_PART, b"0" * (api.MAX_BODY_BYTES - len(_FILE_PART))]
+    status, _, _, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"}, exactly)
+    assert status != 413 and sum(taken) == api.MAX_BODY_BYTES
+    assert api._uploads.in_flight == 0
+
+
+def test_a_stalled_upload_gives_its_place_back(monkeypatch):
+    """A phone that drops off the network half-way never says goodbye. Its upload must not
+    hold one of the three places until a restart."""
+    monkeypatch.setattr(api, "UPLOAD_SECONDS", 0.2)
+    started = time.monotonic()
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "content-length": "4000000"},
+                                                [_FILE_PART, b"%PDF-1.4"], stall=30)
+    assert (status, body) == (408, {"detail": api.TOO_SLOW_MESSAGE})
+    assert time.monotonic() - started < 5  # it did not wait for the client
+    assert taken == [len(_FILE_PART), 8]
+    assert api._uploads.in_flight == 0
+
+
+@pytest.mark.parametrize("last_of_the_body", [
+    {"type": "http.request", "body": b"all of it", "more_body": False},  # the body arrived in full
+    {"type": "http.disconnect"},  # the client went away half-way
+])
+def test_the_time_limit_ends_with_the_body(last_of_the_body):
+    """After the body the app may wait a long time for news of the client (has it gone?).
+    That wait is not an upload: it must not be cut short."""
+    limit = 0.1
+    answers = [last_of_the_body, {"type": "http.disconnect"}]
+
+    async def receive():
+        if len(answers) == 1:
+            await asyncio.sleep(limit * 4)  # much later than the limit allows a body to take
+        return answers.pop(0)
+
+    async def scenario():
+        capped = api._capped(receive)
+        return [await capped(), await capped()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(api, "UPLOAD_SECONDS", limit)
+        first, second = asyncio.run(scenario())
+    assert first == last_of_the_body and second == {"type": "http.disconnect"}
+
+
+def test_an_upload_gives_its_place_back_when_its_answer_starts(monkeypatch):
+    """The PDF work is over by then. Someone who reads the answer slowly (or whose connection
+    died while reading) must not keep the next upload out."""
+    monkeypatch.setenv("TWOFACE_MOCK", "1")
+    seen: dict[str, int] = {}
+    real = api.extract_text
+
+    def during_the_check(*args):
+        seen["during the check"] = api._uploads.in_flight
+        return real(*args)
+
+    monkeypatch.setattr(api, "extract_text", during_the_check)
+    body = _FILE_PART + make_pdf() + b"\r\n--xyz--\r\n"
+    status, _, _, _ = _as_a_server_would(
+        "POST", "/api/verify", {**_FORM, "content-length": str(len(body))}, [(body, "end")],
+        on_send=lambda message: seen.setdefault(message["type"], api._uploads.in_flight))
+    assert status == 200
+    assert seen == {"during the check": 1, "http.response.start": 0, "http.response.body": 0}
+
+
+def test_a_request_without_a_body_passes_a_full_queue(client, monkeypatch):
+    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+    assert client.get("/api/health").status_code == 200
+    assert client.post("/api/scenarios/poisoned-invoice/verify").status_code == 200
+    assert _upload(client).status_code == 503  # the queue really was full
+    assert api._uploads.in_flight == api._uploads.limit
+
+
+def test_a_refused_upload_still_carries_the_cors_header(client, monkeypatch):
+    """The dev web app runs on another port. Without this header its browser shows a network
+    error instead of our "busy" message."""
+    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+    r = client.post("/api/verify", files={"file": ("a.pdf", make_pdf(), "application/pdf")},
+                    headers={"Origin": "http://localhost:5173"})
+    assert r.status_code == 503
+    assert r.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+def test_a_crashed_upload_gives_its_place_back(monkeypatch):
+    monkeypatch.setenv("TWOFACE_MOCK", "1")
+
+    def crash(*args):
+        raise RuntimeError("the engine fell over")
+
+    monkeypatch.setattr(api, "extract_text", crash)
+    client = TestClient(api.app, raise_server_exceptions=False)
+    assert _upload(client).status_code == 500
+    assert api._uploads.in_flight == 0
 
 
 def test_health_does_not_wait_for_the_pdf_lock(monkeypatch):
