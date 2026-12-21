@@ -18,13 +18,14 @@ Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
       "args": ["-m", "mcp_server.server"],
       "env": {
         "PYTHONPATH": "/path/to/genhacks-2026",
-        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "TMPDIR": "/private/tmp"
       }
     }
   }
 }
 ```
-Use the Python you installed `requirements.txt` into (here, a venv in the repo). Claude Desktop doesn't start the server in the repo folder, so `PYTHONPATH` is what lets `-m mcp_server.server` find the code. An app started from the Dock also doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and no field can be confirmed: a PDF with a total, balance or account field comes back REVIEW, and a PDF without one comes back PASS unchecked.
+Use the Python you installed `requirements.txt` into (here, a venv in the repo). Claude Desktop doesn't start the server in the repo folder, so `PYTHONPATH` is what lets `-m mcp_server.server` find the code. An app started from the Dock also doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and no field can be confirmed: a PDF with a total, balance or account field comes back REVIEW, and a PDF without one comes back PASS unchecked. On a Mac, set `TMPDIR` as well: a client built on the official MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` on, so the server has no `TMPDIR` and Python puts Tesseract's temp image under `/tmp`. Tesseract's image library looks for `/tmp` files in a different folder on a Mac, so every crop comes back unreadable, with the same result. `/private/tmp` is the same folder under a name it leaves alone.
 
 ## Claude Code
 ```bash
