@@ -241,12 +241,14 @@ def test_a_waiting_upload_is_not_read_into_memory(client, monkeypatch):
         assert len(reads) == 2
 
 
-def _as_a_server_would(method: str, path: str, headers: dict[str, str], chunks=(), stall: float = 0.0,
-                       on_send=None) -> tuple[int, dict, dict, list[int]]:
+def _as_a_server_would(method: str, path: str, headers, chunks=(), stall: float = 0.0, on_send=None,
+                       pause: float = 0.0) -> tuple[int, dict, dict, list[int]]:
     """Call the app the way uvicorn does, with a body we hand over piece by piece.
     Returns (status, response headers, JSON body, the sizes of the pieces the app asked for).
-    A piece that is the last one of a complete body is a tuple (bytes, "end"). When the pieces
-    run out, the client first goes quiet for `stall` seconds and then disconnects."""
+    `headers` is a dict, or a list of pairs when one header comes twice. A piece that is the
+    last one of a complete body is a tuple (bytes, "end"). Each piece comes after `pause`
+    seconds. When the pieces run out, the client first goes quiet for `stall` seconds and then
+    disconnects."""
     pieces = iter(chunks)
     taken: list[int] = []
 
@@ -255,6 +257,7 @@ def _as_a_server_would(method: str, path: str, headers: dict[str, str], chunks=(
         if piece is None:
             await asyncio.sleep(stall)
             return {"type": "http.disconnect"}
+        await asyncio.sleep(pause)
         last = isinstance(piece, tuple)
         piece = piece[0] if last else piece
         taken.append(len(piece))
@@ -269,7 +272,7 @@ def _as_a_server_would(method: str, path: str, headers: dict[str, str], chunks=(
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
              "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
-             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+             "headers": [(k.lower().encode(), v.encode()) for k, v in (headers.items() if isinstance(headers, dict) else headers)],
              "client": ("127.0.0.1", 1234), "server": ("testserver", 80)}
     asyncio.run(api.app(scope, receive, send))
     start = next(m for m in sent if m["type"] == "http.response.start")
@@ -325,6 +328,50 @@ def test_a_body_with_no_declared_size_is_cut_off_at_the_cap():
     assert api._uploads.in_flight == 0
 
 
+_ANNOUNCEMENTS = {
+    "a size": [("content-length", "4000000")],
+    "chunks": [("transfer-encoding", "chunked")],
+    "chunks, in capitals": [("transfer-encoding", "CHUNKED")],
+    "two codings in one header": [("transfer-encoding", "gzip, chunked")],
+    "two Transfer-Encoding headers": [("transfer-encoding", "gzip"), ("transfer-encoding", "chunked")],
+    "two headers, the first one harmless": [("transfer-encoding", "identity"), ("transfer-encoding", "chunked")],
+    "a size of zero": [("content-length", "0")],
+    "a size that is not a number": [("content-length", "lots")],
+    "nothing at all": [],
+}
+
+
+@pytest.mark.parametrize("announced", _ANNOUNCEMENTS.values(), ids=_ANNOUNCEMENTS.keys())
+def test_an_upload_is_counted_however_its_body_is_announced(monkeypatch, announced):
+    """The HTTP parser under us accepts a body announced in ways we would not think to look
+    for: two Transfer-Encoding headers got 60 MB past a gate that read only the first one.
+    So the gate does not look. A POST to an upload route is an upload."""
+    headers = list(_FORM.items()) + announced
+    megabyte = b"0" * (1024 * 1024)
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", headers, [_FILE_PART] + [megabyte] * 50)
+    assert (status, body) == (413, {"detail": api.TOO_LARGE_MESSAGE})
+    assert api.MAX_BODY_BYTES < sum(taken) <= api.MAX_BODY_BYTES + len(megabyte)  # cut off at the cap
+    assert api._uploads.in_flight == 0
+    # And with the queue full it is turned away unread, like any other upload.
+    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", headers, [_FILE_PART, megabyte])
+    assert (status, body, taken) == (503, {"detail": api.BUSY_MESSAGE}, [])
+
+
+@pytest.mark.parametrize("declared", ["9" * 13, "9" * 5000, "0" * 20 + str(api.MAX_BODY_BYTES + 1)])
+def test_an_absurd_declared_size_is_just_too_large(declared):
+    """Python refuses to turn a string of more than 4300 digits into a number. The gate must
+    answer 413, not fall over, whatever the server in front of it let through."""
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "content-length": declared}, [_FILE_PART])
+    assert (status, body, taken) == (413, {"detail": api.TOO_LARGE_MESSAGE}, [])
+
+
+def test_a_declared_size_with_leading_zeros_is_read_as_a_number():
+    padded = {**_FORM, "content-length": "0" * 20 + str(len(_FILE_PART))}
+    status, _, _, taken = _as_a_server_would("POST", "/api/verify", padded, [_FILE_PART])
+    assert status != 413 and taken == [len(_FILE_PART)]
+
+
 def test_a_stalled_upload_gives_its_place_back(monkeypatch):
     """A phone that drops off the network half-way never says goodbye. Its upload must not
     hold one of the three places until a restart."""
@@ -336,6 +383,34 @@ def test_a_stalled_upload_gives_its_place_back(monkeypatch):
     assert time.monotonic() - started < 5  # it did not wait for the client
     assert taken == [len(_FILE_PART), 8]
     assert api._uploads.in_flight == 0
+
+
+def test_an_upload_that_goes_quiet_gives_its_place_back(monkeypatch):
+    """The whole upload may take two minutes, which is too long to wait for a connection that
+    has stopped sending. Silence has its own, shorter limit."""
+    monkeypatch.setattr(api, "UPLOAD_IDLE_SECONDS", 0.2)
+    started = time.monotonic()
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "content-length": "4000000"},
+                                                [_FILE_PART, b"%PDF-1.4"], stall=30)
+    assert (status, body) == (408, {"detail": api.TOO_SLOW_MESSAGE})
+    assert time.monotonic() - started < 5
+    assert taken == [len(_FILE_PART), 8]
+    assert api._uploads.in_flight == 0
+
+
+def test_a_slow_but_steady_upload_is_not_cut_off(monkeypatch):
+    """The silence limit is about one gap, not about the whole upload: a slow connection that
+    keeps sending must get through."""
+    monkeypatch.setenv("TWOFACE_MOCK", "1")
+    monkeypatch.setattr(api, "UPLOAD_IDLE_SECONDS", 1.0)
+    body = _FILE_PART + make_pdf() + b"\r\n--xyz--\r\n"
+    sixth = len(body) // 6
+    pieces = [body[i * sixth:(i + 1) * sixth] for i in range(5)] + [(body[5 * sixth:], "end")]
+    started = time.monotonic()
+    status, _, _, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "content-length": str(len(body))},
+                                             pieces, pause=0.25)
+    assert status == 200 and sum(taken) == len(body)
+    assert time.monotonic() - started > api.UPLOAD_IDLE_SECONDS  # it took longer in all than one silence may last
 
 
 @pytest.mark.parametrize("last_of_the_body", [
@@ -383,12 +458,38 @@ def test_an_upload_gives_its_place_back_when_its_answer_starts(monkeypatch):
     assert seen == {"during the check": 1, "http.response.start": 0, "http.response.body": 0}
 
 
-def test_a_request_without_a_body_passes_a_full_queue(client, monkeypatch):
+def test_only_uploads_are_counted(client, monkeypatch):
+    """The three sample documents and the health check must keep working while the upload
+    queue is full, also for a script that sends a body along (`requests.post(url, json={})`)."""
     monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
     assert client.get("/api/health").status_code == 200
     assert client.post("/api/scenarios/poisoned-invoice/verify").status_code == 200
+    assert client.post("/api/scenarios/poisoned-invoice/verify", json={}).status_code == 200
+    assert client.post("/api/scenarios/poisoned-invoice/agent", content=b"x" * 100_000).status_code == 200
+    assert client.request("GET", "/api/health", content=b"{}").status_code == 200
+    assert client.get("/api/verify").status_code in (404, 405)  # not an upload either: only a POST is (404 with the web app built)
     assert _upload(client).status_code == 503  # the queue really was full
     assert api._uploads.in_flight == api._uploads.limit
+
+
+def test_no_other_route_reads_a_body(monkeypatch):
+    """Why only the upload routes need a gate: a body sent to any other route is never asked for."""
+    megabyte = b"0" * (1024 * 1024)
+    for method, path in [("POST", "/api/scenarios/poisoned-invoice/verify"), ("POST", "/api/scenarios/poisoned-invoice/agent"),
+                         ("GET", "/api/health"), ("POST", "/api/health"), ("POST", "/api/verify/"), ("PUT", "/api/verify")]:
+        _, _, _, taken = _as_a_server_would(method, path, {"transfer-encoding": "chunked"}, [megabyte] * 50)
+        assert taken == [], (method, path)
+    assert api._uploads.in_flight == 0
+
+
+def test_the_gate_knows_every_route_that_takes_a_body():
+    """UPLOAD_PATHS is written out by hand. A new route that takes a file or a form must be
+    added to it, or its uploads would be neither counted nor capped."""
+    from fastapi.routing import APIRoute
+
+    takes_a_body = {(route.path, method) for route in api.app.routes if isinstance(route, APIRoute) and route.body_field
+                    for method in route.methods}
+    assert takes_a_body == {(path, "POST") for path in api.UPLOAD_PATHS}
 
 
 def test_a_refused_upload_still_carries_the_cors_header(client, monkeypatch):

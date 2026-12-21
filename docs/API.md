@@ -27,17 +27,17 @@ All routes are under `/api`. The built web app is served at `/`.
 | `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **503** and **408** as `POST /api/verify` |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |
 
-**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
+**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. An upload is any `POST` to `/api/verify` or `/api/agent`. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
 
 ```json
 {"detail": "TwoFace is busy checking other PDFs. Try again in a few seconds."}
 ```
 
-Send the same upload again after a few seconds. The scenario routes and `GET /api/health` are never turned away.
+Send the same upload again after a few seconds. No other route is counted or turned away: the scenario routes and `GET /api/health` keep answering while the queue is full.
 
-**Too large (413).** A request whose declared size is over the limit is refused the same way, before its file is read. A body sent in chunks names no size, so it is cut off as soon as it passes the limit. Both get the same **413** and body as a file that is just over 5 MB.
+**Too large (413).** An upload whose declared size is over the limit is refused the same way, before its file is read. Whatever an upload declares, the server counts what arrives and cuts the body off as soon as it passes the limit. Both get the same **413** and body as a file that is just over 5 MB.
 
-**Too slow (408).** An upload has 120 seconds to arrive. After that it gets **408** with `{"detail": "The upload took too long to arrive. Try again."}`, so a connection that died half-way cannot hold a place in the queue.
+**Too slow (408).** An upload has 120 seconds to arrive and may not go quiet for more than 20 seconds. After that it gets **408** with `{"detail": "The upload took too long to arrive. Try again."}`, so a connection that died half-way cannot hold a place in the queue. An upload holds its place while it arrives, so three slow uploads can keep the queue full, each for at most those 120 seconds.
 
 ```jsonc
 // VerifyResponse

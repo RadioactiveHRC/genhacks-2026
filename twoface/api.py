@@ -47,21 +47,26 @@ RENDER_DPI = 110
 _MULTIPART_SLACK = 256 * 1024
 MAX_BODY_BYTES = MAX_BYTES + _MULTIPART_SLACK
 TOO_LARGE_MESSAGE = "File is larger than 5 MB."
+# The two routes that take a file. No other route reads a request body, so only these are counted
+# (tests/api checks that this list and the routes agree).
+UPLOAD_PATHS = frozenset({"/api/verify", "/api/agent"})
 # Uploads are checked one at a time (see _pdf_lock), so they queue. Three inside the server (being
 # received, waiting, or being checked) is the most we hold; the next one gets a 503 straight away.
 # A longer queue only makes people wait for a timeout, and every upload we hold is a temp file.
 MAX_UPLOADS_IN_FLIGHT = 3
 RETRY_AFTER_SECONDS = 5
 BUSY_MESSAGE = "TwoFace is busy checking other PDFs. Try again in a few seconds."
-# How long an upload may take to arrive. A phone that drops off the network half-way never says
-# goodbye; without a limit its upload would hold one of the three places until a restart.
+# How long an upload may take to arrive, and how long it may send nothing at all. A phone that
+# drops off the network half-way never says goodbye; without a limit its upload would hold one
+# of the three places until a restart.
 UPLOAD_SECONDS = 120
+UPLOAD_IDLE_SECONDS = 20
 TOO_SLOW_MESSAGE = "The upload took too long to arrive. Try again."
 
 
 class _UploadQueue:
-    """Counts the requests with a body that the app is working on: being received, waiting
-    for _pdf_lock, or being checked."""
+    """Counts the uploads that the app is working on: being received, waiting for _pdf_lock,
+    or being checked."""
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
@@ -85,13 +90,18 @@ _uploads = _UploadQueue(MAX_UPLOADS_IN_FLIGHT)
 
 
 class _UploadGate:
-    """Decides from the headers alone whether a request with a body may come in.
+    """Decides, before any of the body is read, whether an upload may come in.
 
     FastAPI receives an upload completely, into a temp file, before it calls our route, so a
     check inside the route came too late: 40 uploads at once were all received in full (up to
     5 MB each) before 37 of them were told that the server was busy. This wraps the whole app.
     Its answer goes out before the body is read, and uvicorn then throws the unread body away
     as it arrives.
+
+    What counts as an upload is decided by the route alone, the same way the router decides
+    it. The headers are not asked whether there is a body: a body can be announced in more
+    than one way (two Transfer-Encoding headers, for one), and a request we took for empty
+    would be read in full, uncounted.
 
     A request holds its place from its headers until its answer starts to go out. By then the
     PDF work is over, so someone who reads the answer slowly does not keep others waiting.
@@ -102,16 +112,12 @@ class _UploadGate:
         self.queue = queue
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] not in UPLOAD_PATHS:
+            await self.app(scope, receive, send)  # no other route reads a body: nothing to hold or to count
             return
-        headers = Headers(scope=scope)
-        declared = headers.get("content-length", "")
-        size = int(declared) if declared.isdecimal() else None  # None: the body comes in chunks, with no size given
-        if not size and "chunked" not in headers.get("transfer-encoding", "").lower():
-            await self.app(scope, receive, send)  # no body: nothing to hold, so nothing to count
-            return
-        if size is not None and size > MAX_BODY_BYTES:
+        # A declared size is only a shortcut to an early answer. _capped counts what really arrives.
+        declared = Headers(scope=scope).get("content-length", "").lstrip("0")
+        if declared.isdecimal() and (len(declared) > 12 or int(declared) > MAX_BODY_BYTES):
             await JSONResponse({"detail": TOO_LARGE_MESSAGE}, status_code=413)(scope, receive, send)
             return
         if not self.queue.enter():
@@ -139,9 +145,9 @@ class _UploadGate:
 
 
 def _capped(receive: Receive) -> Receive:
-    """`receive`, but it stops a body that grows past the cap or takes too long to arrive.
-    A body sent in chunks gives no size up front, so this is the only place that can count it.
-    Both limits end with the body: later calls (the app asking whether the client has gone)
+    """`receive`, but it stops a body that grows past the cap, takes too long to arrive, or
+    goes quiet. Nothing else can count a body: its declared size may be missing or untrue.
+    The limits end with the body: later calls (the app asking whether the client has gone)
     pass straight through."""
     seen = 0
     complete = False
@@ -151,9 +157,10 @@ def _capped(receive: Receive) -> Receive:
         nonlocal seen, complete
         if complete:
             return await receive()
+        patience = min(UPLOAD_IDLE_SECONDS, max(0.0, deadline - time.monotonic()))
         # An HTTPException is the one error FastAPI passes on unchanged while it reads a body.
         try:
-            message = await asyncio.wait_for(receive(), max(0.0, deadline - time.monotonic()))
+            message = await asyncio.wait_for(receive(), patience)
         except TimeoutError:
             raise HTTPException(408, TOO_SLOW_MESSAGE) from None
         if message["type"] != "http.request":
