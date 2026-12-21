@@ -93,7 +93,10 @@ def _write_remapped_font(mapping: dict[str, str], bold: bool, name: str, out: Pa
     a test run, the benchmark) can write the same file at the same moment, so this function
     has to be safe with no lock at all.
     """
-    font = TTFont(BOLD_PATH if bold else REGULAR_PATH)
+    # recalcTimestamp=False keeps DejaVu's own "modified" date. By default fontTools writes
+    # the time of the save into the font, so the same mapping gave different bytes, and a
+    # different PDF, in every new temp folder.
+    font = TTFont(BOLD_PATH if bold else REGULAR_PATH, recalcTimestamp=False)
     for table in font["cmap"].tables:
         # Every Unicode subtable plus the (1,0) Mac one, so no renderer
         # falls back to an untouched table.

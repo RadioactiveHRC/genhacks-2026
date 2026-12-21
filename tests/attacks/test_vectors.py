@@ -8,6 +8,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 import pytest
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import _h_e_a_d
 from fontTools.ttLib.tables._h_m_t_x import table__h_m_t_x
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen.canvas import Canvas
@@ -123,6 +124,19 @@ def test_threads_that_want_the_same_new_font_build_it_once(private_fonts, monkey
     assert len(saves) == 1, "without the lock every thread builds and registers its own copy"
     assert [p.name for p in private_fonts.iterdir()] == [f"{names[0]}.ttf"]
     assert fonts.FONT_PATHS[names[0]] == str(private_fonts / f"{names[0]}.ttf")
+
+
+def test_a_remapped_font_is_the_same_bytes_whenever_it_is_built(tmp_path, monkeypatch) -> None:
+    """fontTools writes the time of the save into a font unless told not to. That made the
+    pay-stub PDF differ in every new temp folder, though scenario_pdf promises the same
+    bytes on every call."""
+    built = []
+    for clock in (1_000_000, 2_000_000):  # two builds, "made" at different times
+        monkeypatch.setattr(_h_e_a_d, "timestampNow", lambda clock=clock: clock)
+        out = tmp_path / f"{clock}.ttf"
+        fonts._write_remapped_font({"9": "2"}, True, "DejaVuSansBtest", out)
+        built.append(out.read_bytes())
+    assert built[0] == built[1]
 
 
 def _draw_as_paths() -> float:
