@@ -9,8 +9,10 @@ from reportlab.pdfgen import canvas
 import pdfs
 from twoface import NotAPDF, PDFTooLarge, TooManyPages, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
+from twoface.fields import dedupe_names
 from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi
 from twoface.schema import FieldStatus, Report, Verdict
+from twoface.wrapper import safe_text
 
 
 def total(report):
@@ -83,10 +85,21 @@ def test_hidden_when_nothing_visible():
     f = total(r)
     assert r.verdict == Verdict.BLOCK and f.status == FieldStatus.HIDDEN and f.human_sees is None
     assert "total_due" not in r.safe_values  # nobody can see it, so there is no safe value to offer
+    assert "Total Due: [no value could be read from the page: ask a person]" in safe_text(r)
+    assert "42,000" not in safe_text(r)
 
 
-def test_ocr_failure_never_passes_or_offers_the_text_layer(monkeypatch):
-    """If Tesseract is missing or crashes, fail closed: no PASS, and no unseen value in safe_values."""
+def test_field_names_stay_unique_when_a_real_name_looks_made_up():
+    assert dedupe_names(["total", "total", "total"]) == ["total", "total_2", "total_3"]
+    for names in (["a", "a", "a_2"], ["a_2", "a", "a"], ["a", "a_2", "a", "a_2", "a_2_2"]):
+        out = dedupe_names(names)
+        assert len(set(out)) == len(names), (names, out)
+
+
+def test_ocr_failure_holds_a_key_field_for_review_and_offers_no_values(monkeypatch):
+    """If Tesseract is missing or crashes, nothing on the page was read. A document with a
+    key field (here "Total Due") is held for REVIEW, and safe_values is empty: the text
+    layer's values are never offered as what a human sees."""
     from twoface import layer2_numeric_ocr
 
     def crashed(*args, **kwargs):
@@ -94,8 +107,9 @@ def test_ocr_failure_never_passes_or_offers_the_text_layer(monkeypatch):
 
     monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
     r = verify_pdf(pdfs.build(pdfs.invisible))
-    assert r.verdict != Verdict.PASS
-    assert "$42,000.00" not in r.safe_values.values()
+    assert r.verdict == Verdict.REVIEW
+    assert r.fields and all(f.status == FieldStatus.REVIEW and f.human_sees is None for f in r.fields)
+    assert r.safe_values == {}
 
 
 def test_homoglyph_zero_width_account():

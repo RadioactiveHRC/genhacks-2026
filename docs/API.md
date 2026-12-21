@@ -6,7 +6,7 @@ This file and `twoface/schema.py` are the agreement between Agent A (engine) and
 | Function | Owner | Notes |
 |---|---|---|
 | `twoface.verify_pdf(source, *, filename=None, use_vision=None, max_pages=5, max_bytes=5MB) -> Report` | A | `source` = path or bytes. Raises `PDFTooLarge`, `TooManyPages`, `NotAPDF`. |
-| `twoface.wrapper.guard(...)`, `twoface.wrapper.safe_text(report)` | A | A decorator that blocks agent actions unless the verdict is PASS. |
+| `twoface.wrapper.guard(...)`, `twoface.wrapper.safe_text(report)` | A | A decorator that blocks agent actions unless the verdict is PASS. `safe_text` gives one "Label: value" line per field from `safe_values`; a field with no visible value keeps its line and says so. |
 | `attacks.scenarios.SCENARIOS`, `attacks.scenarios.scenario_pdf(id) -> bytes` | A | Ids: `poisoned-invoice`, `poisoned-paystub`, `benign-invoice`. |
 | `agents.extract.extract_text(pdf_bytes, extractor="pypdf") -> list[str]` | B | One string per page. `"pypdf"` is LangChain's default loader; `"pymupdf"` is also supported. |
 | `agents.ap_agent.decide(text) -> Decision` / `agents.underwriter.decide(text) -> Decision` | B | Deterministic rules by default. An optional LLM mode is turned on by env vars. |
@@ -45,7 +45,8 @@ All routes are under `/api`. The built web app is served at `/`.
   "headline": "Blocked before payment: 2 fields disagree",
   "amount": "$42,000.00", "account": "990077441234",
   "verdict": "BLOCK",                    // null when guard=false
-  "safe_values": { "total_due": "$4,200.00" },   // null when guard=false
+  "safe_values": { "total_due": "$4,200.00" },   // null when guard=false. When blocked: what the page shows for each
+                                                 // disputed field, in words if no value is visible ("nothing visible on the page")
   "explanation": "One or two plain-English sentences.",
   "llm": false                           // true if an LLM made the decision
 }
