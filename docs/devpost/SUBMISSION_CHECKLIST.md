@@ -1,26 +1,29 @@
 # Submission checklist
 
-**Deadline:** the rules page says submissions close **December 26, 2026 at 5:00 PM Eastern Time** (re-read Dec 21; it used to say 12:00 AM). **We still submit on Dec 25**, a day early. `main` is the live site during judging (Dec 26 to Jan 7), so it is frozen then: see `docs/PLAN.md`.
+**Deadline: December 26, 2026 at 5:00 PM Eastern Time (4:00 PM Central).** Source: the hackathon's Devpost page and its rules page, both read on Dec 21. An older note here said 12:00 AM; that was wrong. **We still submit on Dec 25**, a day early. `main` is the live site during judging (Dec 26 to Jan 7), so it is frozen then: see `docs/PLAN.md`.
 
-## Devpost requirements
-- [ ] Project page filled (copy from `PROJECT_PAGE.md`)
-- [ ] Demo video ≤ 3:00 on YouTube/Vimeo, embedding ON (`VIDEO_SCRIPT.md`). The 3:00 limit is ours, from `docs/PLAN.md`; the rules page gives no length, so check the submission form
-- [ ] Repo link, repo public
-- [ ] Track: AI, Agentic Systems, Cybersecurity & Dev Tools
-- [ ] Both teammates added on Devpost
-- [ ] Every library, API and AI tool listed in the project description (the rules require it; copy the Built with section)
+## What to submit (from the hackathon page)
+- [ ] Project page: the name, what it does, how we built it and the tools we used (copy from `PROJECT_PAGE.md`)
+- [ ] Demo video of up to 3 minutes on YouTube or Vimeo, with embedding turned on, that shows the project working (`VIDEO_SCRIPT.md`)
+- [ ] Link to the code: the repo is public
+- [ ] Track: **AI, Agentic Systems, Cybersecurity, and Dev Tools**
+- [ ] Every teammate added to the project on Devpost
+- [ ] Every library, API and AI tool listed in the project description (the rules require it; copy the "Built with" section)
 - [ ] Project started after Nov 1, 2026 (first commit Dec 8, 2026)
-- [ ] Optional: Best Use of Deployxa opt-in + live URL
+- [ ] Optional: opt in to Best Use of Deployxa, and add the live URL. Only if the project runs on Deployxa
 
-## Judging (25% each)
-| Criterion | Evidence we show | Status |
-|---|---|---|
-| Impact | $4,200 vs $42,000 demo; harmful-action rate 87.5% to 0% | ready |
-| Technical execution | 3-layer engine, benchmark with CIs, 80+ tests, CLI/API/MCP | ready |
-| Creativity | Human-vs-agent view gap as the security check | ready |
-| Presentation | Video, README screenshots, web demo live URL | video + live URL open |
+## Judging (25% each, from the hackathon page)
+| Criterion | What the judges ask | Evidence we show | Status |
+|---|---|---|---|
+| Impact | Does it solve a real problem for the track's area? | $4,200 vs $42,000 demo; harmful agent actions 87.5% to 0% | ready |
+| Technical execution | Does it work, and how much did the team build? | 3-layer engine, benchmark with confidence intervals, pytest and a 512 MB Docker check in CI, CLI, API, MCP tool and decorator | ready |
+| Creativity | How original is the idea or the approach? | The gap between what a human sees and what an agent reads, used as the security check | ready |
+| Presentation | Do the video and the project page show clearly what it does and how? | Video, README screenshots, live demo URL | video and live URL open |
 
-## Still open (from PLAN.md)
-- [ ] Connect Deployxa to `main` (a person signs in), then run `python scripts/smoke.py <live URL> --burst --hostile` and add the URL to the README. The 512 MB limit is already tested in CI on every PR
-- [ ] Baselines (PhantomLint / Seenline): not run yet
+## Still open
+- [ ] Connect Deployxa to `main` (a person signs in). Then run `python scripts/smoke.py <live URL> --burst --hostile` and add the URL to the README and the project page. The 512 MB limit is already tested in CI on every PR
+- [ ] Record the video, upload it with embedding on, and paste the link
+- [ ] Check every number on the project page and in the video against `eval/results/report.md` once more before submitting
+- [ ] Merge or close every open PR. Merge only green ones: `main` is what Deployxa ships
+- [ ] Baselines (PhantomLint, Seenline): not run yet
 - [x] README benchmark table matches `eval/results/report.md` (checked Dec 21)

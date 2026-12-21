@@ -126,7 +126,7 @@ We haven't yet run PhantomLint or Seenline on our corpus; that head-to-head is n
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
-- Field recovery is 91%, not 100%: for some off-page tricks we can prove the hidden value exists but can't read the visible one.
+- Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
 - Layer 3 was not used in the benchmark, because no API key was configured.
 - We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning.
 
