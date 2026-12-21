@@ -51,8 +51,11 @@ def _keep_tesseract_temp_files_findable() -> None:
     SHELL, TERM and USER). Tesseract then looked in the wrong folder and every crop came back
     unreadable. /private/tmp is the same folder under a name Leptonica leaves alone.
     """
-    if sys.platform == "darwin":
-        tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+    if sys.platform != "darwin":
+        return
+    tmp = tempfile.gettempdir()
+    if tmp == "/tmp" or tmp.startswith("/tmp/"):  # the only paths Leptonica rewrites
+        tempfile.tempdir = os.path.realpath(tmp)
 
 
 _keep_tesseract_temp_files_findable()
