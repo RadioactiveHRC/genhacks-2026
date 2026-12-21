@@ -1,4 +1,4 @@
-# Demo video script (target 2:50, hard limit 3:00)
+# Demo video script (target 2:50; our limit is 3:00, from `docs/PLAN.md`)
 
 Upload to YouTube or Vimeo, embedding ON, public or unlisted.
 

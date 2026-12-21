@@ -1,15 +1,15 @@
 # Submission checklist
 
-**Deadline conflict:** `docs/PLAN.md` quotes the rules page as Dec 26, 12:00 AM ET (= Dec 25, 11 PM Central). The overview header says Dec 26. **Submit by Dec 25 evening Central.**
+**Deadline:** the rules page says submissions close **December 26, 2026 at 5:00 PM Eastern Time** (re-read Dec 21; it used to say 12:00 AM). **We still submit on Dec 25**, a day early. `main` is the live site during judging (Dec 26 to Jan 7), so it is frozen then: see `docs/PLAN.md`.
 
 ## Devpost requirements
 - [ ] Project page filled (copy from `PROJECT_PAGE.md`)
-- [ ] Demo video ≤ 3:00 on YouTube/Vimeo, embedding ON (`VIDEO_SCRIPT.md`)
+- [ ] Demo video ≤ 3:00 on YouTube/Vimeo, embedding ON (`VIDEO_SCRIPT.md`). The 3:00 limit is ours, from `docs/PLAN.md`; the rules page gives no length, so check the submission form
 - [ ] Repo link, repo public
 - [ ] Track: AI, Agentic Systems, Cybersecurity & Dev Tools
 - [ ] Both teammates added on Devpost
-- [ ] AI tools and libraries listed (Built with section)
-- [ ] Project started after Nov 1, 2026 (first commit Dec 13)
+- [ ] Every library, API and AI tool listed in the project description (the rules require it; copy the Built with section)
+- [ ] Project started after Nov 1, 2026 (first commit Dec 8, 2026)
 - [ ] Optional: Best Use of Deployxa opt-in + live URL
 
 ## Judging (25% each)
@@ -21,6 +21,6 @@
 | Presentation | Video, README screenshots, web demo live URL | video + live URL open |
 
 ## Still open (from PLAN.md)
-- [ ] Deploy to Deployxa and test at 512 MB (teammate branch `b/deploy-check` has an API responsiveness fix)
-- [ ] Baselines (PhantomLint / Seenline)
-- [ ] README benchmark table matches `eval/results/report.md`
+- [ ] Connect Deployxa to `main` (a person signs in), then run `python scripts/smoke.py <live URL> --burst --hostile` and add the URL to the README. The 512 MB limit is already tested in CI on every PR
+- [ ] Baselines (PhantomLint / Seenline): not run yet
+- [x] README benchmark table matches `eval/results/report.md` (checked Dec 21)

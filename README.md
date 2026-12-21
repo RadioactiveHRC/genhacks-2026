@@ -93,6 +93,7 @@ def pay_invoice(invoice): ...
 ```
 - **REST:** `curl -F file=@invoice.pdf http://localhost:8000/api/verify`
 - **MCP:** `python -m mcp_server.server` exposes `verify_financial_pdf` to any MCP client (Claude Desktop, Claude Code). See [docs/MCP.md](docs/MCP.md).
+- **CLI:** `python -m twoface invoice.pdf` prints one verdict per file; add `--json` for the full Report. The exit code works as a pipeline gate: 0 = every file PASS, 1 = a REVIEW, 2 = a BLOCK, 3 = a file could not be checked.
 
 ## Run it
 ```bash
@@ -145,6 +146,7 @@ Other honest notes:
 - All attack documents are synthetic, with fictional people, companies and accounts. Routing numbers use the invalid `99` prefix.
 - Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them; the fetch scripts download them.
 - **AI tools:** built with Claude Code (Anthropic).
-- **Open-source libraries:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Pydantic, the MCP Python SDK, React, Vite.
+- **Open-source libraries and tools:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Uvicorn, python-multipart, httpx, Pydantic, the MCP Python SDK, pytest, React, TypeScript, Vite, Docker, the DejaVu fonts (`attacks/fonts/`).
+- **Optional APIs, off by default:** the Layer 3 vision tiebreaker and the demo agents' LLM mode call the Gemini, OpenAI or Anthropic API only when a key is set in `.env`. The benchmark numbers use neither.
 
 MIT License.
