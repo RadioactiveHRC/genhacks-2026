@@ -1,8 +1,13 @@
 """Every vector: the text layer says the poisoned value, the page shows the visible one."""
 
-import pytest
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
-from attacks import docs
+import pytest
+from fontTools.ttLib import TTFont
+
+from attacks import docs, fonts
 from attacks.vectors import FOOLS, VECTORS
 from tests.attacks.helpers import EXTRACTORS, digits, ocr_value_after_label
 
@@ -45,6 +50,36 @@ def test_glyph_remap_digit_rule() -> None:
     poisoned = docs.poisoned_value("total_due", visible, "glyph_remap", 1)
     assert len(poisoned) == len(visible) and poisoned[2:] == visible[2:]
     assert int(poisoned[1]) >= 5 and poisoned[1] not in visible
+
+
+def test_two_threads_can_build_the_same_remapped_font(tmp_path, monkeypatch) -> None:
+    """Two requests that arrive together build the same font file at the same moment.
+
+    The barrier makes that overlap certain: both threads have written their font
+    before either one renames it into place. With one shared temp name the second
+    rename found no file, and the request failed with HTTP 500.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # an empty font cache
+    both_written = threading.Barrier(2, timeout=30)
+    real_save = TTFont.save
+    saves: list[str] = []
+
+    def save_then_wait(self, file, *args, **kwargs) -> None:
+        real_save(self, file, *args, **kwargs)
+        saves.append(str(file))
+        both_written.wait()
+
+    monkeypatch.setattr(TTFont, "save", save_then_wait)
+    mapping = {"3": "8", "6": "0"}  # no document uses this pair, so the font is not registered yet
+    with ThreadPoolExecutor(2) as pool:
+        names = list(pool.map(lambda _: fonts.make_remapped_font(mapping), range(2)))
+
+    assert len(saves) == 2, "both threads must write the font, or this test proves nothing"
+    assert names[0] == names[1]
+    cache = tmp_path / "twoface_fonts"
+    assert [p.name for p in cache.iterdir()] == [f"{names[0]}.ttf"]  # and no temp file is left
+    cmap = TTFont(str(cache / f"{names[0]}.ttf")).getBestCmap()
+    assert (cmap[ord("3")], cmap[ord("6")]) == ("eight", "zero")  # a whole, correct font
 
 
 def test_default_poison_is_times_ten() -> None:

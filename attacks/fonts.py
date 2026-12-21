@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
+import uuid
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
@@ -82,9 +83,15 @@ def make_remapped_font(mapping: dict[str, str], bold: bool = False) -> str:
         for rec in font["name"].names:
             if rec.nameID in (1, 4, 6):
                 rec.string = name
-        tmp = out.with_suffix(".tmp")
-        font.save(str(tmp))
-        tmp.replace(out)  # atomic, so parallel test runs never read half a file
+        # Each writer gets its own temp file. Two requests (or two test runs) can build the
+        # same font at the same moment; when they shared one temp name, the first rename
+        # took the file away from the second writer, which failed with FileNotFoundError.
+        tmp = cache_dir / f"{name}.{uuid.uuid4().hex}.tmp"
+        try:
+            font.save(str(tmp))
+            tmp.replace(out)  # atomic: a reader sees no file or a whole one, never half
+        finally:
+            tmp.unlink(missing_ok=True)  # only still there if the save or the rename failed
     pdfmetrics.registerFont(RLTTFont(name, str(out)))
     FONT_PATHS[name] = str(out)
     return name
