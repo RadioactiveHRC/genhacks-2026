@@ -39,6 +39,8 @@ FONT_CACHE = "twoface_fonts_v2"
 # All threads in a process share reportlab's font registry, FONT_PATHS and the fontTools
 # fonts that textpaths.py keeps open. None of them is safe to use from two threads at once,
 # so hold this lock around every use. A web server builds documents from several threads.
+# It does not survive os.fork(): a child forked while another thread holds the lock can never
+# take it. Nothing here forks (uvicorn starts its workers as new processes).
 FONT_LOCK = threading.RLock()
 
 
