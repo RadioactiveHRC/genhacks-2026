@@ -21,6 +21,7 @@ import pymupdf
 from PIL import Image, ImageDraw, ImageOps
 
 from .fields import Candidate, extract_value, normalize, values_in
+from .render import MAX_CROP_PIXELS, capped_dpi
 from .tokens import Box
 
 DPI = 400
@@ -118,7 +119,9 @@ def _remove_rules(img: Image.Image) -> Image.Image:
 
 def _prepare(page: "pymupdf.Page", clip: pymupdf.Rect, dpi: int = DPI, binarize: bool = False,
              rotate: int = 0) -> tuple[Image.Image, bool]:
-    pix = page.get_pixmap(dpi=dpi, clip=clip, colorspace=pymupdf.csGRAY, alpha=False)
+    # Giant display type gets a lower DPI so one crop can't blow the 512 MB budget.
+    pix = page.get_pixmap(dpi=capped_dpi(clip, dpi, MAX_CROP_PIXELS), clip=clip,
+                          colorspace=pymupdf.csGRAY, alpha=False)
     img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     if rotate:
         img = img.rotate(rotate, expand=True, fillcolor=255)  # make vertical text horizontal

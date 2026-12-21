@@ -1,0 +1,129 @@
+# pytest is the merge gate. The docker job checks the deploy target: the same image
+# Deployxa builds, under a hard 512 MB limit, smoke-tested (including hostile uploads),
+# with the kernel's own memory counters as evidence. The benchmark job reruns the full
+# eval inside that image whenever engine code changes (or on demand), so the README
+# numbers always come from the code and stack we actually deploy.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest (Python 3.12 + Tesseract)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install Tesseract (the only OCR we use)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends tesseract-ocr
+          tesseract --version 2>&1 | head -1
+      - run: pip install -r requirements-dev.txt
+      - run: pytest
+
+  docker-512m:
+    name: Docker image at --memory=512m (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image (the Dockerfile Deployxa uses)
+        run: docker build -t twoface .
+      - name: Start it with a hard 512 MB limit and no swap
+        run: |
+          docker run -d --name twoface --memory=512m --memory-swap=512m -p 8000:8000 twoface
+          for i in $(seq 1 90); do curl -fsS localhost:8000/api/health && exit 0; sleep 1; done
+          docker logs twoface; exit 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install httpx pymupdf
+      - name: Smoke test (cold burst, every P0 check, hostile uploads)
+        run: python scripts/smoke.py http://localhost:8000 --burst --hostile --json smoke.json
+      - name: Memory evidence (fails on any OOM kill, including Tesseract's)
+        if: always()
+        run: |
+          state=$(docker inspect -f 'running={{.State.Running}} OOMKilled={{.State.OOMKilled}} restarts={{.RestartCount}}' twoface)
+          echo "container: $state" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$state" != running=true\ OOMKilled=false* ]]; then
+            docker logs --tail 30 twoface; echo "::error::the container died or was OOM-killed"; exit 1
+          fi
+          peak=$(docker exec twoface cat /sys/fs/cgroup/memory.peak)
+          events=$(docker exec twoface cat /sys/fs/cgroup/memory.events | tr '\n' ' ')
+          echo "cgroup memory.peak: $((peak / 1048576)) MiB of 512 MiB; memory.events: $events" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker exec twoface tesseract --version 2>&1 | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$events" =~ oom_kill\ [1-9] ]]; then
+            echo "::error::a process inside the container was OOM-killed"; exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-results
+          path: smoke.json
+          if-no-files-found: ignore
+
+  benchmark:
+    name: Full benchmark inside the image (512 MB)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Did engine, attack or eval code change?
+        id: changed
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if git diff --name-only "$base" HEAD | grep -qE '^(twoface|attacks|eval)/|^(requirements\.txt|Dockerfile)$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "No engine changes, so the benchmark is skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-python@v7
+        if: steps.changed.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Fetch the real benign PDFs (dev set and held-out set)
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          pip install -r requirements.txt
+          python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
+      - name: Build the corpus and run the eval inside the image at 512 MB
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          docker build -t twoface .
+          docker run --rm -u root --memory=512m --memory-swap=512m -v "$PWD:/work" -w /work --entrypoint sh twoface -c '
+            tesseract --version 2>&1 | head -1
+            python -m attacks.build_corpus --out data/corpus --seed 1337 --bases 3 &&
+            python -m eval.run_eval --split all --ablation &&
+            echo "memory.peak $(( $(cat /sys/fs/cgroup/memory.peak) / 1048576 )) MiB" && cat /sys/fs/cgroup/memory.events'
+      - name: What changed versus the committed results
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          { echo '```diff'; git diff --no-color eval/results/report.md; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          git diff --stat eval/results/
+      - uses: actions/upload-artifact@v7
+        if: steps.changed.outputs.run == 'true'
+        with:
+          name: eval-results
+          path: eval/results/

@@ -2,11 +2,14 @@
 
 import io
 
+import pymupdf
 import pytest
 from reportlab.pdfgen import canvas
 
 import pdfs
 from twoface import NotAPDF, PDFTooLarge, TooManyPages, verify_pdf
+from twoface import layer2_numeric_ocr as layer2
+from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi
 from twoface.schema import FieldStatus, Report, Verdict
 
 
@@ -132,6 +135,24 @@ def test_page_cap():
     c.save()
     with pytest.raises(TooManyPages):
         verify_pdf(buf.getvalue(), max_pages=2)
+
+
+def test_capped_dpi_only_lowers_giant_renders():
+    letter = pymupdf.Rect(0, 0, 612, 792)
+    assert capped_dpi(letter, 110, MAX_PAGE_PIXELS) == 110  # normal pages are untouched
+    huge = pymupdf.Rect(0, 0, 7200, 7200)  # 100 x 100 inches: 121 MP at 110 DPI
+    dpi = capped_dpi(huge, 110, MAX_PAGE_PIXELS)
+    assert dpi < 110 and huge.width * huge.height * (dpi / 72) ** 2 <= MAX_PAGE_PIXELS
+
+
+def test_giant_type_crop_stays_inside_the_memory_cap():
+    """One 600 pt amount needed an 80-180 MP crop; Tesseract was OOM-killed at 512 MB."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=3600, height=900)
+    page.insert_text((40, 700), "$42,000.00", fontsize=600)
+    img, ink = layer2._prepare(page, page.rect, dpi=layer2.SMALL_DPI)
+    assert ink  # the digits are still there, just with fewer pixels each
+    assert img.width * img.height <= 1.1 * MAX_CROP_PIXELS  # 10% slack for the white border
 
 
 def test_not_a_pdf(tmp_path):
