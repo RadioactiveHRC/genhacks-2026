@@ -26,13 +26,13 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - render mode 3, opacity 0, fill ≈ background, font < 2 pt
    - text outside CropBox/MediaBox, clipping paths, `/OFF` OCGs
    - spans occluded by later-drawn rects or images (z-order)
-   - `/ActualText`, `/ToUnicode` maps that send digit glyphs to other digits, Type 3 fonts
+   - `/ActualText`, Type 3 fonts (a `/ToUnicode` remap leaves no structural trace; Layer 2's pixels catch it)
    - homoglyph and zero-width characters in account numbers
    - Every hit returns `attack_type` + `bbox`.
 2. `layer2_numeric_ocr.py`:
    - Find financial tokens in the text layer (money, totals, routing/account, IBAN, dates) using `fields.py` regexes.
    - Crop each bbox with padding and render it at 400 DPI (600 DPI for text under ~9 pt).
-   - Run Tesseract `--psm 7` with a whitelist of `0123456789$,.-/`. **No full-page OCR.**
+   - Run Tesseract `--psm 7` with a digit whitelist per field kind (amounts: `0123456789$,.-()`). **No full-page OCR.**
    - **Re-read before accusing:** when OCR disagrees with the text layer, re-OCR a few honest variants (600 DPI, binarized, psm 8, a slightly wider crop). If ANY variant shows the agent's value, it's a MATCH. Real attacks never re-read as the fake value; OCR noise on honest tables usually does.
    - Crops are planned in the *displayed* page's coordinates (PyMuPDF text boxes are unrotated; `/Rotate 90` pages need `page.rotation_matrix`). Table rules are erased before OCR (a cell border reads as "1").
 3. `layer3_vision.py`:
@@ -67,7 +67,7 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
 - `attacks/`: reportlab base docs (invoice, pay stub, bank statement) and 8 vectors (`attacks/vectors.py`):
   - invisible text (render mode 3), transparent text (opacity 0), low-contrast text
   - tiny text, off-page text
-  - covered text (z-order: the true value drawn under a covering rect)
+  - covered text (z-order: the poisoned value under a covering rect, the true value drawn on top as vector paths)
   - `/ActualText` override
   - `/ToUnicode` glyph remap (a font that draws one digit for another)
   - Homoglyph and zero-width characters in account numbers are a Layer 1 check with unit tests, not a corpus vector.
