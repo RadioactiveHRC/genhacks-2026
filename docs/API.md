@@ -22,10 +22,18 @@ All routes are under `/api`. The built web app is served at `/`.
 | `GET /api/scenarios` | `SCENARIOS` list |
 | `GET /api/scenarios/{id}/pdf` | `application/pdf` (so judges can download the file and try it in other tools) |
 | `POST /api/scenarios/{id}/verify` | `VerifyResponse` |
-| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages or not a PDF |
+| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages or not a PDF; **503** if the server is busy (see below) |
 | `POST /api/scenarios/{id}/agent?guard=true\|false` | `AgentRunResponse` |
-| `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse` |
+| `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422** and **503** as `POST /api/verify` |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |
+
+**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. When 3 uploads are already being checked or waiting, the next one does not join the queue: it gets **503** with a `Retry-After: 5` header and this body:
+
+```json
+{"detail": "TwoFace is busy checking other PDFs. Try again in a few seconds."}
+```
+
+Send the same upload again after a few seconds. The scenario routes and `GET /api/health` are never turned away.
 
 ```jsonc
 // VerifyResponse
