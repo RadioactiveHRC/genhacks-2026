@@ -27,7 +27,7 @@ All routes are under `/api`. The built web app is served at `/`.
 | `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **503** and **408** as `POST /api/verify` |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |
 
-**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. An upload is any `POST` to `/api/verify` or `/api/agent`. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
+**Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. An upload is a request to a route that takes a file: today a `POST` to `/api/verify` or `/api/agent`. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
 
 ```json
 {"detail": "TwoFace is busy checking other PDFs. Try again in a few seconds."}

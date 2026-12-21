@@ -24,6 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.datastructures import Headers
+from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agents import guarded
@@ -47,9 +48,6 @@ RENDER_DPI = 110
 _MULTIPART_SLACK = 256 * 1024
 MAX_BODY_BYTES = MAX_BYTES + _MULTIPART_SLACK
 TOO_LARGE_MESSAGE = "File is larger than 5 MB."
-# The two routes that take a file. No other route reads a request body, so only these are counted
-# (tests/api checks that this list and the routes agree).
-UPLOAD_PATHS = frozenset({"/api/verify", "/api/agent"})
 # Uploads are checked one at a time (see _pdf_lock), so they queue. Three inside the server (being
 # received, waiting, or being checked) is the most we hold; the next one gets a 503 straight away.
 # A longer queue only makes people wait for a timeout, and every upload we hold is a temp file.
@@ -98,10 +96,10 @@ class _UploadGate:
     Its answer goes out before the body is read, and uvicorn then throws the unread body away
     as it arrives.
 
-    What counts as an upload is decided by the route alone, the same way the router decides
-    it. The headers are not asked whether there is a body: a body can be announced in more
-    than one way (two Transfer-Encoding headers, for one), and a request we took for empty
-    would be read in full, uncounted.
+    What counts as an upload is decided by the route alone, and the router is asked which
+    route that is (_takes_a_body). The headers are not asked whether there is a body: a body
+    can be announced in more than one way (two Transfer-Encoding headers, for one), and a
+    request we took for empty would be read in full, uncounted.
 
     A request holds its place from its headers until its answer starts to go out. By then the
     PDF work is over, so someone who reads the answer slowly does not keep others waiting.
@@ -112,7 +110,7 @@ class _UploadGate:
         self.queue = queue
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] not in UPLOAD_PATHS:
+        if scope["type"] != "http" or not _takes_a_body(scope):
             await self.app(scope, receive, send)  # no other route reads a body: nothing to hold or to count
             return
         # A declared size is only a shortcut to an early answer. _capped counts what really arrives.
@@ -142,6 +140,25 @@ class _UploadGate:
             await self.app(scope, _capped(receive), send_and_leave)
         finally:
             leave()  # also when the app failed before it could answer
+
+
+def _takes_a_body(scope: Scope) -> bool:
+    """Will the router hand this request to a route that reads a body?
+
+    The gate has to count exactly the requests whose body FastAPI is about to read. A list of
+    paths kept here would only be a guess at what the router does, and the guess was wrong
+    once: under a path prefix (uvicorn --root-path) the router strips the prefix and the list
+    did not. So this runs the router's own matching. The first route that matches in full
+    gets the request, and FastAPI reads a body only for a route that declares one (a File,
+    Form or Body parameter). A new upload route is therefore counted without being listed
+    anywhere. The one thing this cannot see is a route that reads the raw Request by hand;
+    tests/api fails if a route takes one.
+    """
+    for route in app.router.routes:
+        match, _ = route.matches(scope)
+        if match is Match.FULL:
+            return getattr(route, "body_field", None) is not None
+    return False
 
 
 def _capped(receive: Receive) -> Receive:

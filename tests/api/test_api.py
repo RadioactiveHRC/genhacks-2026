@@ -242,14 +242,15 @@ def test_a_waiting_upload_is_not_read_into_memory(client, monkeypatch):
 
 
 def _as_a_server_would(method: str, path: str, headers, chunks=(), stall: float = 0.0, on_send=None,
-                       pause: float = 0.0) -> tuple[int, dict, dict, list[int]]:
+                       pause: float = 0.0, root_path: str = "") -> tuple[int, dict, dict, list[int]]:
     """Call the app the way uvicorn does, with a body we hand over piece by piece.
     Returns (status, response headers, JSON body, the sizes of the pieces the app asked for).
     The body is None when the answer has none (a redirect).
     `headers` is a dict, or a list of pairs when one header comes twice. A piece that is the
     last one of a complete body is a tuple (bytes, "end"). Each piece comes after `pause`
     seconds. When the pieces run out, the client first goes quiet for `stall` seconds and then
-    disconnects."""
+    disconnects. `root_path` is the prefix the server was started under (uvicorn --root-path):
+    uvicorn puts it in front of the path, as here."""
     pieces = iter(chunks)
     taken: list[int] = []
 
@@ -272,7 +273,7 @@ def _as_a_server_would(method: str, path: str, headers, chunks=(), stall: float 
         sent.append(message)
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
-             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "path": root_path + path, "raw_path": (root_path + path).encode(), "query_string": b"", "root_path": root_path,
              "headers": [(k.lower().encode(), v.encode()) for k, v in (headers.items() if isinstance(headers, dict) else headers)],
              "client": ("127.0.0.1", 1234), "server": ("testserver", 80)}
     asyncio.run(api.app(scope, receive, send))
@@ -485,14 +486,73 @@ def test_no_other_route_reads_a_body(monkeypatch):
     assert api._uploads.in_flight == 0
 
 
-def test_the_gate_knows_every_route_that_takes_a_body():
-    """UPLOAD_PATHS is written out by hand. A new route that takes a file or a form must be
-    added to it, or its uploads would be neither counted nor capped."""
-    from fastapi.routing import APIRoute
+def _counted(method: str, path: str, root_path: str = "") -> bool:
+    return api._takes_a_body({"type": "http", "method": method, "path": root_path + path, "root_path": root_path})
 
-    takes_a_body = {(route.path, method) for route in api.app.routes if isinstance(route, APIRoute) and route.body_field
-                    for method in route.methods}
-    assert takes_a_body == {(path, "POST") for path in api.UPLOAD_PATHS}
+
+def test_the_gate_counts_what_the_router_gives_to_an_upload_route():
+    assert _counted("POST", "/api/verify") and _counted("POST", "/api/agent")
+    for method, path in [("GET", "/api/verify"), ("PUT", "/api/verify"), ("HEAD", "/api/agent"), ("POST", "/api/verify/"),
+                         ("POST", "/api/verifyx"), ("POST", "/API/verify"), ("POST", "//api/verify"), ("POST", "/x/api/verify"),
+                         ("POST", "/api/health"), ("GET", "/api/health"), ("POST", "/api/scenarios/poisoned-invoice/verify"),
+                         ("POST", "/api/scenarios/poisoned-invoice/agent"), ("POST", "/api/benchmark"), ("POST", "/")]:
+        assert not _counted(method, path), (method, path)
+
+
+def test_an_upload_is_counted_when_the_app_runs_under_a_path_prefix(monkeypatch):
+    """Behind a proxy that mounts the app at /x, uvicorn hands over the path /x/api/verify and
+    the router strips the prefix before it matches. A gate with its own list of paths let
+    every such upload through, uncounted and uncapped."""
+    assert _counted("POST", "/api/verify", root_path="/x") and not _counted("POST", "/api/health", root_path="/x")
+    megabyte = b"0" * (1024 * 1024)
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"},
+                                                [_FILE_PART] + [megabyte] * 40, root_path="/x")
+    assert (status, body) == (413, {"detail": api.TOO_LARGE_MESSAGE})
+    assert sum(taken) <= api.MAX_BODY_BYTES + len(megabyte)  # cut off at the cap, not read to the end
+    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+    status, headers, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"},
+                                                      [megabyte], root_path="/x")
+    assert (status, headers.get("retry-after"), taken) == (503, str(api.RETRY_AFTER_SECONDS), [])
+
+
+def test_a_new_route_that_takes_a_file_is_counted_without_being_listed(monkeypatch):
+    """Nobody has to remember to tell the gate about a new upload route, whatever its path."""
+    from fastapi import File, UploadFile
+
+    def extra(name: str, file: UploadFile = File(...)) -> dict:
+        return {"name": name}
+
+    routes = api.app.router.routes
+    before = list(routes)
+    api.app.add_api_route("/api/extra/{name}", extra, methods=["POST"])
+    try:
+        assert _counted("POST", "/api/extra/abc") and not _counted("GET", "/api/extra/abc")
+        monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
+        status, _, body, taken = _as_a_server_would("POST", "/api/extra/abc", {**_FORM, "transfer-encoding": "chunked"},
+                                                    [b"0" * 1024] * 5)
+        assert (status, body, taken) == (503, {"detail": api.BUSY_MESSAGE}, [])
+    finally:
+        routes[:] = before
+    assert not _counted("POST", "/api/extra/abc")
+
+
+def test_no_route_can_read_a_body_by_hand():
+    """The gate counts a request when its route declares a body (a File, Form or Body parameter).
+    A route that took the raw Request could read a body by hand, which nothing would count or
+    cap. If you need such a route, extend _takes_a_body first."""
+    from fastapi.routing import APIRoute
+    from starlette.routing import Route
+
+    def takes_the_request(dependant) -> bool:
+        return bool(dependant.request_param_name or dependant.http_connection_param_name
+                    or any(takes_the_request(d) for d in dependant.dependencies))
+
+    by_hand = [route.path for route in api.app.routes if isinstance(route, APIRoute) and takes_the_request(route.dependant)]
+    assert by_hand == []
+    # Anything that is not a FastAPI route gets the raw Request too. Only FastAPI's own pages may be.
+    others = {route.path for route in api.app.routes if not isinstance(route, APIRoute)}
+    assert all(isinstance(route, (APIRoute, Route)) for route in api.app.routes)
+    assert others <= {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 
 def test_a_refused_upload_still_carries_the_cors_header(client, monkeypatch):
