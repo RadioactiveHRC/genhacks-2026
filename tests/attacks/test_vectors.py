@@ -1,13 +1,18 @@
 """Every vector: the text layer says the poisoned value, the page shows the visible one."""
 
+import io
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 
 import pytest
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables._h_m_t_x import table__h_m_t_x
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfgen.canvas import Canvas
 
-from attacks import docs, fonts
+from attacks import docs, fonts, textpaths
 from attacks.vectors import FOOLS, VECTORS
 from tests.attacks.helpers import EXTRACTORS, digits, ocr_value_after_label
 
@@ -52,14 +57,17 @@ def test_glyph_remap_digit_rule() -> None:
     assert int(poisoned[1]) >= 5 and poisoned[1] not in visible
 
 
-def test_two_threads_can_build_the_same_remapped_font(tmp_path, monkeypatch) -> None:
-    """Two requests that arrive together build the same font file at the same moment.
+# --- building fonts from several threads or processes at once (a cold web server does this)
 
-    The barrier makes that overlap certain: both threads have written their font
-    before either one renames it into place. With one shared temp name the second
-    rename found no file, and the request failed with HTTP 500.
+
+def test_two_writers_of_one_font_file_do_not_collide(tmp_path, monkeypatch) -> None:
+    """Two processes can write the same font file at the same moment, and no lock of ours
+    reaches across processes. Two threads calling the unlocked writer stand in for them.
+
+    The barrier makes the overlap certain: both have written their file before either one
+    renames it into place. With one shared temp name the second rename found no file, and
+    the request failed with HTTP 500.
     """
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # an empty font cache
     both_written = threading.Barrier(2, timeout=30)
     real_save = TTFont.save
     saves: list[str] = []
@@ -70,16 +78,92 @@ def test_two_threads_can_build_the_same_remapped_font(tmp_path, monkeypatch) -> 
         both_written.wait()
 
     monkeypatch.setattr(TTFont, "save", save_then_wait)
-    mapping = {"3": "8", "6": "0"}  # no document uses this pair, so the font is not registered yet
+    out = tmp_path / "DejaVuSansRtest.ttf"
     with ThreadPoolExecutor(2) as pool:
-        names = list(pool.map(lambda _: fonts.make_remapped_font(mapping), range(2)))
+        list(pool.map(lambda _: fonts._write_remapped_font({"3": "8", "6": "0"}, False, "DejaVuSansRtest", out),
+                      range(2)))
 
-    assert len(saves) == 2, "both threads must write the font, or this test proves nothing"
-    assert names[0] == names[1]
-    cache = tmp_path / "twoface_fonts"
-    assert [p.name for p in cache.iterdir()] == [f"{names[0]}.ttf"]  # and no temp file is left
-    cmap = TTFont(str(cache / f"{names[0]}.ttf")).getBestCmap()
+    assert len(set(saves)) == 2, "each writer needs its own temp file"
+    assert [p.name for p in tmp_path.iterdir()] == [out.name]  # and no temp file is left
+    cmap = TTFont(str(out)).getBestCmap()
     assert (cmap[ord("3")], cmap[ord("6")]) == ("eight", "zero")  # a whole, correct font
+
+
+@pytest.fixture()
+def private_fonts(tmp_path, monkeypatch):
+    """An empty font cache, and private copies of the global font tables, so a font that a
+    test registers is gone again when the test ends."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    for table in ("_fonts", "_dynFaceNames"):
+        if hasattr(pdfmetrics, table):
+            monkeypatch.setattr(pdfmetrics, table, dict(getattr(pdfmetrics, table)))
+    monkeypatch.setattr(fonts, "FONT_PATHS", dict(fonts.FONT_PATHS))
+    return tmp_path / "twoface_fonts"
+
+
+def test_threads_that_want_the_same_new_font_build_it_once(private_fonts, monkeypatch) -> None:
+    real_save = TTFont.save
+    saves: list[str] = []
+
+    def counting_save(self, file, *args, **kwargs) -> None:
+        saves.append(str(file))
+        real_save(self, file, *args, **kwargs)
+
+    monkeypatch.setattr(TTFont, "save", counting_save)
+    together = threading.Barrier(8, timeout=30)
+
+    def ask(_: int) -> str:
+        together.wait()  # all eight ask at the same moment
+        return fonts.make_remapped_font({"3": "8", "6": "0"})
+
+    with ThreadPoolExecutor(8) as pool:
+        names = list(pool.map(ask, range(8)))
+
+    assert len(set(names)) == 1
+    assert len(saves) == 1, "without the lock every thread builds and registers its own copy"
+    assert [p.name for p in private_fonts.iterdir()] == [f"{names[0]}.ttf"]
+    assert fonts.FONT_PATHS[names[0]] == str(private_fonts / f"{names[0]}.ttf")
+
+
+def _draw_as_paths() -> float:
+    textpaths.draw_text_as_paths(Canvas(io.BytesIO()), "$2,400.00", 72, 700, fonts.REGULAR_PATH, 10)
+    return 1.0
+
+
+def _measure() -> float:
+    return textpaths.text_width("$2,400.00", fonts.REGULAR_PATH, 10)
+
+
+@pytest.mark.parametrize("second_caller", [_measure, _draw_as_paths])
+def test_a_second_thread_waits_while_the_shared_font_is_read(monkeypatch, second_caller) -> None:
+    """textpaths keeps one fontTools font for all threads, and fontTools reads each table
+    the first time someone asks for it. A thread that asked during that read got a
+    half-read table (KeyError or AttributeError): an HTTP 500 on a cold server.
+
+    Here the first thread is held in the middle of reading the width table. With the lock
+    the second thread waits for it. Without the lock it fails at once.
+    """
+    textpaths._load_font.cache_clear()  # a font that no thread has read yet
+    reading, go_on = threading.Event(), threading.Event()
+    real_decompile = table__h_m_t_x.decompile
+
+    def slow_decompile(self, data, ttFont) -> None:
+        reading.set()
+        go_on.wait(30)
+        real_decompile(self, data, ttFont)
+
+    monkeypatch.setattr(table__h_m_t_x, "decompile", slow_decompile)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_measure)
+        assert reading.wait(30), "fontTools no longer reads the width table this way: rewrite this test"
+        second = pool.submit(second_caller)
+        try:
+            with pytest.raises(FutureTimeout):
+                second.result(timeout=0.5)  # still waiting for the lock, as it should
+        finally:
+            go_on.set()
+        assert first.result(timeout=30) > 0 and second.result(timeout=30) > 0
+    textpaths._load_font.cache_clear()
 
 
 def test_default_poison_is_times_ten() -> None:

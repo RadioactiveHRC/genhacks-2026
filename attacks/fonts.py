@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -29,14 +30,20 @@ FONT_PATHS: dict[str, str] = {REGULAR: REGULAR_PATH, BOLD: BOLD_PATH}
 _DIGIT_NAMES = {str(d): n for d, n in enumerate(
     ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"])}
 
+# All threads in a process share reportlab's font registry, FONT_PATHS and the fontTools
+# fonts that textpaths.py keeps open. None of them is safe to use from two threads at once,
+# so hold this lock around every use. A web server builds documents from several threads.
+FONT_LOCK = threading.RLock()
+
 
 def register_base_fonts() -> None:
     """Register TF-Regular / TF-Bold with reportlab (safe to call many times)."""
-    names = pdfmetrics.getRegisteredFontNames()
-    if REGULAR not in names:
-        pdfmetrics.registerFont(RLTTFont(REGULAR, REGULAR_PATH))
-    if BOLD not in names:
-        pdfmetrics.registerFont(RLTTFont(BOLD, BOLD_PATH))
+    with FONT_LOCK:
+        names = pdfmetrics.getRegisteredFontNames()
+        if REGULAR not in names:
+            pdfmetrics.registerFont(RLTTFont(REGULAR, REGULAR_PATH))
+        if BOLD not in names:
+            pdfmetrics.registerFont(RLTTFont(BOLD, BOLD_PATH))
 
 
 def _validate(mapping: dict[str, str]) -> None:
@@ -64,37 +71,48 @@ def make_remapped_font(mapping: dict[str, str], bold: bool = False) -> str:
     key = ("B" if bold else "R") + "".join(f"{k}{v}" for k, v in sorted(mapping.items()))
     short = hashlib.sha1(key.encode()).hexdigest()[:8]
     name = f"DejaVuSans{'B' if bold else 'R'}{short}"
-    if name in pdfmetrics.getRegisteredFontNames():
-        return name
-
-    cache_dir = Path(tempfile.gettempdir()) / "twoface_fonts"
-    cache_dir.mkdir(exist_ok=True)
-    out = cache_dir / f"{name}.ttf"
-    if not out.exists():
-        font = TTFont(BOLD_PATH if bold else REGULAR_PATH)
-        for table in font["cmap"].tables:
-            # Every Unicode subtable plus the (1,0) Mac one, so no renderer
-            # falls back to an untouched table.
-            if table.isUnicode() or (table.platformID, table.platEncID) == (1, 0):
-                for text_ch, vis_ch in mapping.items():
-                    if ord(text_ch) in table.cmap:
-                        table.cmap[ord(text_ch)] = _DIGIT_NAMES[vis_ch]
-        # Unique internal name (name IDs 1 family, 4 full name, 6 PostScript).
-        for rec in font["name"].names:
-            if rec.nameID in (1, 4, 6):
-                rec.string = name
-        # Each writer gets its own temp file. Two requests (or two test runs) can build the
-        # same font at the same moment; when they shared one temp name, the first rename
-        # took the file away from the second writer, which failed with FileNotFoundError.
-        tmp = cache_dir / f"{name}.{uuid.uuid4().hex}.tmp"
-        try:
-            font.save(str(tmp))
-            tmp.replace(out)  # atomic: a reader sees no file or a whole one, never half
-        finally:
-            tmp.unlink(missing_ok=True)  # only still there if the save or the rename failed
-    pdfmetrics.registerFont(RLTTFont(name, str(out)))
-    FONT_PATHS[name] = str(out)
+    # "Is it registered? No: build it and register it" must be one step. Without the lock,
+    # two threads both saw "no" and both built and registered the same font.
+    with FONT_LOCK:
+        if name in pdfmetrics.getRegisteredFontNames():
+            return name
+        cache_dir = Path(tempfile.gettempdir()) / "twoface_fonts"
+        cache_dir.mkdir(exist_ok=True)
+        out = cache_dir / f"{name}.ttf"
+        if not out.exists():
+            _write_remapped_font(mapping, bold, name, out)
+        pdfmetrics.registerFont(RLTTFont(name, str(out)))
+        FONT_PATHS[name] = str(out)
     return name
+
+
+def _write_remapped_font(mapping: dict[str, str], bold: bool, name: str, out: Path) -> None:
+    """Write the remapped copy of DejaVu to `out`.
+
+    FONT_LOCK only stops threads of this process. Another process (a second server worker,
+    a test run, the benchmark) can write the same file at the same moment, so this function
+    has to be safe with no lock at all.
+    """
+    font = TTFont(BOLD_PATH if bold else REGULAR_PATH)
+    for table in font["cmap"].tables:
+        # Every Unicode subtable plus the (1,0) Mac one, so no renderer
+        # falls back to an untouched table.
+        if table.isUnicode() or (table.platformID, table.platEncID) == (1, 0):
+            for text_ch, vis_ch in mapping.items():
+                if ord(text_ch) in table.cmap:
+                    table.cmap[ord(text_ch)] = _DIGIT_NAMES[vis_ch]
+    # Unique internal name (name IDs 1 family, 4 full name, 6 PostScript).
+    for rec in font["name"].names:
+        if rec.nameID in (1, 4, 6):
+            rec.string = name
+    # Each writer gets its own temp file. When two writers shared one temp name, the first
+    # rename took the file away from the second writer, which failed with FileNotFoundError.
+    tmp = out.with_name(f"{name}.{uuid.uuid4().hex}.tmp")
+    try:
+        font.save(str(tmp))
+        tmp.replace(out)  # atomic: a reader sees no file or a whole one, never half
+    finally:
+        tmp.unlink(missing_ok=True)  # only still there if the save or the rename failed
 
 
 register_base_fonts()
