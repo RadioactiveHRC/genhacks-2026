@@ -24,7 +24,7 @@ Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
   }
 }
 ```
-Use the Python you installed `requirements.txt` into (here, a venv in the repo). Claude Desktop doesn't start the server in the repo folder, so `PYTHONPATH` is what lets `-m mcp_server.server` find the code. An app started from the Dock also doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and every PDF comes back REVIEW.
+Use the Python you installed `requirements.txt` into (here, a venv in the repo). Claude Desktop doesn't start the server in the repo folder, so `PYTHONPATH` is what lets `-m mcp_server.server` find the code. An app started from the Dock also doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and no field can be confirmed: a PDF with a total, balance or account field comes back REVIEW, and a PDF without one comes back PASS unchecked.
 
 ## Claude Code
 ```bash
