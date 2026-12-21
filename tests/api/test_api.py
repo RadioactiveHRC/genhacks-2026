@@ -1,6 +1,7 @@
 """API tests in mock mode (no engine needed)."""
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pymupdf
@@ -116,3 +117,146 @@ def test_site_answers_while_a_pdf_is_processing(client, monkeypatch, route):
         finally:
             release.set()
         assert upload.result(timeout=10).status_code == 200
+
+
+# --- one PDF at a time: the queue of uploads, the size check before it, and /api/health
+
+
+class _SlowPdf:
+    """Makes every upload block inside the PDF lock until .release is set."""
+
+    def __init__(self, monkeypatch):
+        self.started, self.release = threading.Event(), threading.Event()
+        real = api.extract_text
+
+        def slow(*args):
+            self.started.set()
+            self.release.wait(10)
+            return real(*args)
+
+        monkeypatch.setattr(api, "extract_text", slow)
+
+
+def _wait_for(condition, seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+def _upload(client, route="/api/verify", data=None):
+    return client.post(route, files={"file": ("a.pdf", data or make_pdf(), "application/pdf")})
+
+
+@pytest.mark.parametrize("route", ["/api/verify", "/api/agent"])
+def test_a_full_queue_turns_the_next_upload_away(client, monkeypatch, route):
+    slow = _SlowPdf(monkeypatch)
+    limit = api.MAX_UPLOADS_IN_FLIGHT
+    with client, ThreadPoolExecutor(limit + 1) as pool:
+        queued = [pool.submit(_upload, client, route) for _ in range(limit)]
+        assert _wait_for(lambda: api._uploads.in_flight == limit)  # one inside the lock, the rest waiting
+        try:
+            extra = pool.submit(_upload, client, route).result(timeout=5)
+            assert extra.status_code == 503
+            assert extra.headers["retry-after"] == str(api.RETRY_AFTER_SECONDS)
+            assert extra.json()["detail"] == api.BUSY_MESSAGE
+        finally:
+            slow.release.set()
+        assert [f.result(timeout=20).status_code for f in queued] == [200] * limit
+        assert api._uploads.in_flight == 0  # every slot was given back
+        assert _upload(client, route).status_code == 200
+
+
+def test_an_oversized_upload_is_refused_without_waiting_in_the_queue(client, monkeypatch):
+    slow = _SlowPdf(monkeypatch)
+    big = b"%PDF-1.4\n" + b"0" * (5 * 1024 * 1024 + 1)
+    with client, ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_upload, client)
+        assert slow.started.wait(5)  # the lock is taken
+        try:
+            refused = pool.submit(_upload, client, "/api/verify", big).result(timeout=5)
+            assert refused.status_code == 413
+            assert api._uploads.in_flight == 1  # it never took a slot
+        finally:
+            slow.release.set()
+        assert first.result(timeout=20).status_code == 200
+
+
+def test_a_waiting_upload_is_not_read_into_memory(client, monkeypatch):
+    """The second upload must stay in its temp file until it holds the lock."""
+    slow = _SlowPdf(monkeypatch)
+    reads = []
+    real_read = api._read_upload
+
+    def counting_read(file):
+        reads.append(file.filename)
+        return real_read(file)
+
+    monkeypatch.setattr(api, "_read_upload", counting_read)
+    with client, ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_upload, client)
+        assert slow.started.wait(5)
+        second = pool.submit(_upload, client)
+        assert _wait_for(lambda: api._uploads.in_flight == 2)
+        time.sleep(0.2)  # give the second one time to read, if it were going to
+        try:
+            assert len(reads) == 1
+        finally:
+            slow.release.set()
+        assert first.result(timeout=20).status_code == 200 and second.result(timeout=20).status_code == 200
+        assert len(reads) == 2
+
+
+def test_health_does_not_wait_for_the_pdf_lock(monkeypatch):
+    """Real mode, engine already probed: /api/health must not touch the lock at all."""
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.setattr(api, "_engine_ok", True)
+    held, release = threading.Event(), threading.Event()
+
+    def hold_the_lock():
+        with api._pdf_lock:
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold_the_lock)
+    holder.start()
+    try:
+        assert held.wait(5)
+        with ThreadPoolExecutor(1) as pool:
+            r = pool.submit(TestClient(api.app).get, "/api/health").result(timeout=2)
+        assert r.status_code == 200 and r.json()["mock"] is False
+    finally:
+        release.set()
+        holder.join()
+
+
+def test_startup_probes_the_engine(monkeypatch):
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.setattr(api, "_engine_ok", None)
+    with TestClient(api.app) as started:  # `with` runs the app's startup, like uvicorn does
+        assert api._engine_ok is True  # known before the first request
+        assert started.get("/api/health").json()["mock"] is False
+
+
+def test_two_cold_requests_build_a_scenario_once(client, monkeypatch):
+    slow_started, release = threading.Event(), threading.Event()
+    real = api._scenario_assets
+    calls = []
+
+    def counting(scenario_id):
+        calls.append(scenario_id)
+        slow_started.set()
+        release.wait(10)
+        return real(scenario_id)
+
+    monkeypatch.setattr(api, "_scenario_assets", counting)
+    with client, ThreadPoolExecutor(2) as pool:
+        a = pool.submit(client.post, "/api/scenarios/benign-invoice/verify")
+        assert slow_started.wait(5)
+        b = pool.submit(client.post, "/api/scenarios/benign-invoice/verify")
+        time.sleep(0.2)  # the second request is now waiting for the lock
+        release.set()
+        assert a.result(timeout=20).status_code == 200 and b.result(timeout=20).status_code == 200
+    assert calls == ["benign-invoice"]

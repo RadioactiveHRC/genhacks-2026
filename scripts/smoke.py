@@ -12,9 +12,13 @@ and by byte count, not a PDF -> 422), and /api/benchmark.
 --burst first sends 7 requests at once, before anything is cached. That's what
 happens when several judges open the demo right after a deploy.
 
---hostile also uploads two tiny PDFs that used to OOM-kill a 512 MB container: a
-100 x 100 inch page and a 600 pt amount. Only use it on a server with the pixel
-caps in twoface/render.py; on an older build it takes the server down.
+--hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
+a 600 pt amount, and two storms of 40 uploads at once (a PDF padded to the 5 MB cap,
+then a 5 MB noisy "scan"). A storm passes when every upload ends as 200 or as a clean
+503 with Retry-After, and /api/health keeps answering. Only use it on a build with the
+pixel caps (twoface/render.py) and the upload queue (twoface/api.py); an older build
+goes down. Each storm uploads 40 x 5 MB, so on a shared live site pass a smaller
+--storm-size (0 skips the storms).
 
 Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a required check failed.
 """
@@ -26,6 +30,7 @@ import base64
 import concurrent.futures as cf
 import json
 import os
+import random
 import struct
 import sys
 import threading
@@ -65,9 +70,39 @@ def make_pdf(pages: int, filler_bytes: int = 0) -> bytes:
     return data
 
 
+def make_scan_pdf(target: int = 5 * MB - 64 * 1024) -> bytes:
+    """One Letter page that is a full-page grainy picture, like a rough scan, just under the
+    5 MB cap. Grain doesn't compress, so the server's preview and its response are big too.
+    Synthetic (seed 1337): no real document."""
+    w, h = 2550, 3300  # Letter at 300 DPI
+    noise = random.Random(1337).randbytes(w * h * 3)
+    grain = noise.translate(bytes(int(245 * 0.65 + v * 0.35) for v in range(256)))  # light grain on white paper
+    pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, grain, False)
+
+    def build(quality: int) -> bytes:
+        doc = pymupdf.open()
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(page.rect, stream=pix.tobytes("jpeg", jpg_quality=quality))
+        page.insert_text((72, 102), "Total Due: $1,250.00", fontsize=12)
+        data = doc.tobytes()
+        doc.close()
+        return data
+
+    best, lo, hi = build(5), 6, 95  # the highest JPEG quality that still fits under the cap
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        data = build(mid)
+        if len(data) <= target:
+            best, lo = data, mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
 class Smoke:
     def __init__(self, base: str, timeout: float) -> None:
         self.base = base.rstrip("/")
+        self.timeout = timeout
         self.http = httpx.Client(base_url=self.base, timeout=timeout, follow_redirects=True)
         self.results: list[dict[str, Any]] = []
         self.poisoned_pdf = b""
@@ -176,6 +211,49 @@ class Smoke:
         return True, (f"200, verdict {rep['verdict']}; {f.get('name')}: human sees {f.get('human_sees')}, "
                       f"agent reads {f.get('agent_reads')} ({f.get('status')})")
 
+    def storm(self, data: bytes, n: int) -> tuple[bool, str]:
+        """n uploads of one PDF at once. The server checks one PDF at a time and keeps a short
+        queue, so most of these should be turned away with 503 + Retry-After. None may fail any
+        other way, and /api/health must keep answering while they are in flight."""
+        stop = threading.Event()
+        health: list[tuple[Any, float]] = []
+
+        def probe() -> None:
+            with httpx.Client(base_url=self.base, timeout=30.0) as client:
+                while not stop.is_set():
+                    t = time.perf_counter()
+                    try:
+                        status: Any = client.get("/api/health").status_code
+                    except Exception as exc:  # noqa: BLE001
+                        status = type(exc).__name__
+                    health.append((status, time.perf_counter() - t))
+                    stop.wait(0.25)
+
+        def one(i: int) -> tuple[Any, Optional[str]]:
+            try:
+                r = self.http.post("/api/verify", files={"file": (f"storm-{i}.pdf", data, "application/pdf")})
+                return r.status_code, r.headers.get("retry-after")
+            except Exception as exc:  # noqa: BLE001
+                return type(exc).__name__, None
+
+        prober = threading.Thread(target=probe)
+        prober.start()
+        try:
+            with cf.ThreadPoolExecutor(n) as pool:
+                out = list(pool.map(one, range(n)))
+        finally:
+            stop.set()
+            prober.join()
+        counts: dict[str, int] = {}
+        for status, _ in out:
+            counts[str(status)] = counts.get(str(status), 0) + 1
+        slowest = max((secs for _, secs in health), default=0.0)
+        ok = (set(counts) <= {"200", "503"} and counts.get("200", 0) >= 1
+              and all(retry for status, retry in out if status == 503)
+              and all(status == 200 for status, _ in health) and slowest < 2.0)
+        return ok, (f"{n} x {len(data) / MB:.1f} MB: " + ", ".join(f"{k} x {v}" for k, v in sorted(counts.items()))
+                    + f"; /api/health slowest {slowest:.2f}s over {len(health)} probes")
+
     def burst(self) -> tuple[bool, str]:
         """7 requests at once on a cold server: 3 scenario verifies, 2 agent runs, 2 uploads."""
         calls: list[tuple[str, str, Optional[bytes]]] = [(f"verify {s}", f"/api/scenarios/{s}/verify", None) for s in EXPECTED]
@@ -216,7 +294,7 @@ class Smoke:
 
     # ------------------------------------------------------------------ run
 
-    def run(self, burst: bool = False, hostile: bool = False) -> bool:
+    def run(self, burst: bool = False, hostile: bool = False, storm_size: int = 40) -> bool:
         self.check("GET /api/health is ok and not mock", self.health)
         if burst:
             self.check("7 requests at once on a cold server all return 200", self.burst)
@@ -244,12 +322,18 @@ class Smoke:
                    lambda: self.expect_status("/api/verify", b"hello, not a pdf\n" * 100, 422, "notes.txt"))
         self.check("POST /api/agent with 6 pages -> 422", lambda: self.expect_status("/api/agent", make_pdf(6), 422))
         self.check("GET /api/benchmark returns the summary JSON", self.benchmark)
-        # Informational: before the threaded upload routes (PR #2), an upload blocks the event loop.
         self.check("/api/health answers within 2 s during a 5-page upload",
-                   lambda: self.responsive_during_upload(five), required=False)
+                   lambda: self.responsive_during_upload(five))
         if hostile:
             self.check("POST /api/verify with a 100 x 100 inch page -> 200, smaller preview", self.hostile_page)
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
+        if hostile and storm_size > 0:
+            padded = make_pdf(1, 5 * MB - 256 * 1024)
+            self.check(f"{storm_size} uploads at once, padded to the 5 MB cap: each 200 or 503, health stays prompt",
+                       lambda: self.storm(padded, storm_size))
+            scan = make_scan_pdf()
+            self.check(f"{storm_size} uploads at once, a 5 MB noisy scan: each 200 or 503, health stays prompt",
+                       lambda: self.storm(scan, storm_size))
         self.check("GET /api/health still ok at the end", self.health)
         return all(r["ok"] for r in self.results if r["required"])
 
@@ -259,12 +343,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("base_url", help="e.g. http://localhost:8000")
     p.add_argument("--burst", action="store_true", help="start with 7 simultaneous requests on a cold server")
     p.add_argument("--hostile", action="store_true",
-                   help="also upload a giant page and a giant amount (needs the pixel caps; see above)")
+                   help="also upload a giant page, a giant amount and two storms of uploads (see above)")
+    p.add_argument("--storm-size", type=int, default=40,
+                   help="uploads per storm in --hostile mode (default 40; 0 skips the storms)")
     p.add_argument("--json", help="also write the results to this file")
     p.add_argument("--timeout", type=float, default=180.0, help="seconds per request (cold starts are slow)")
     args = p.parse_args(argv)
     smoke = Smoke(args.base_url, args.timeout)
-    ok = smoke.run(burst=args.burst, hostile=args.hostile)
+    ok = smoke.run(burst=args.burst, hostile=args.hostile, storm_size=args.storm_size)
     passed = sum(r["ok"] for r in smoke.results)
     print(f"\n{passed}/{len(smoke.results)} checks passed; required checks {'PASS' if ok else 'FAIL'} for {smoke.base}")
     if args.json:
