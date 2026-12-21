@@ -112,6 +112,49 @@ def test_ocr_failure_holds_a_key_field_for_review_and_offers_no_values(monkeypat
     assert r.safe_values == {}
 
 
+def _price_list() -> bytes:
+    """Three amounts with no total, balance or account label: every field is 'minor'."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792), pageCompression=0)
+    c.setFont("Helvetica", 12)
+    for i, (item, price) in enumerate((("Widget", "$19.99"), ("Gadget", "$24.50"), ("Gizmo", "$7.25"))):
+        c.drawString(72, 692 - 30 * i, item)
+        c.drawString(300, 692 - 30 * i, price)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_ocr_failure_never_passes_even_with_only_minor_fields(monkeypatch):
+    """An unread minor field normally doesn't hold a document. A broken Tesseract does: the
+    check never ran, so the verdict can't be PASS."""
+    from twoface import layer2_numeric_ocr
+
+    pdf = _price_list()
+    ok = verify_pdf(pdf)
+    assert ok.verdict == Verdict.PASS and len(ok.fields) == 3  # the document itself is fine
+
+    def crashed(*args, **kwargs):
+        raise RuntimeError("tesseract crashed")
+
+    monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
+    r = verify_pdf(pdf)
+    assert r.verdict == Verdict.REVIEW and r.risk >= 50
+    assert "OCR failed on 3 fields" in r.summary
+    assert r.safe_values == {}
+
+
+def test_layer1_only_does_not_claim_a_match_with_the_page(monkeypatch, tmp_path):
+    """With OCR off (the ablation switch) Layer 1 cannot see a remapped font. The verdict stays
+    PASS, which is what the ablation measures, but the summary must not say the fields match
+    what a human sees."""
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")
+    r = verify_pdf(pdfs.build_remap(tmp_path))
+    assert r.verdict == Verdict.PASS and r.layers_used == ["layer1"]
+    assert "match what a human sees" not in r.summary
+    assert "OCR is off" in r.summary
+
+
 def test_homoglyph_zero_width_account():
     r = verify_pdf(pdfs.build(pdfs.clean, account="99001234\u200b8841", account_font="DejaVuScan"))
     f = next(f for f in r.fields if f.kind == "account")
