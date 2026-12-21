@@ -29,11 +29,15 @@ def free_pdf_cache() -> None:
     """Empty MuPDF's store: its cache of decoded pictures, fonts and other page resources.
 
     MuPDF keeps what it decodes for the whole process, up to 256 MB, and closing the
-    document does not give it back. A Letter scan at 300 DPI is 25 MB once decoded, so each
-    big upload left the server a little fatter: at `docker run --memory=512m` it was killed
-    after about a dozen 5 MB uploads. PyMuPDF has no setting for a smaller store, so we empty
-    it after each page and each document. That costs little: an entry belongs to one
-    document, so only a later page of the same document could have used it again.
+    document gives back only part of it. A Letter scan at 300 DPI is 25 MB once decoded, so
+    each big upload left the server a little fatter: at `docker run --memory=512m` it was
+    killed after about a dozen 5 MB uploads. PyMuPDF has no setting for a smaller store, so
+    we empty it after each page and each document.
+
+    The price: a font or logo that several pages share is loaded again for each page. That
+    is a few milliseconds a page for an ordinary font, and it reached 0.3 s over five pages
+    that shared one large font. (Colour profiles are the one thing documents share; loading
+    them again costs about 1 ms a document.)
 
     Call it while no other thread is using PyMuPDF (the API holds its PDF lock).
     """

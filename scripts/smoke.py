@@ -15,7 +15,8 @@ happens when several judges open the demo right after a deploy.
 --hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
 a 600 pt amount, 12 uploads of a 5 MB noisy "scan" one after another, and two storms of
 40 uploads at once (a PDF padded to the 5 MB cap, then the scan). The 12 in a row must
-all be checked: the server used to keep every decoded page and grow until it was killed.
+all be checked: the server used to keep up to 256 MB of pages it had already decoded, and
+was killed.
 A storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and
 /api/health keeps answering. Only use it on a build with the pixel caps and the store
 clean-up (twoface/render.py) and the upload gate (twoface/api.py); an older build goes
@@ -216,7 +217,8 @@ class Smoke:
     def in_a_row(self, data: bytes, n: int) -> tuple[bool, str]:
         """n uploads of one PDF, one after another; each must be checked. The server must not
         keep anything from one upload to the next: it used to keep every decoded page, up to
-        256 MB. CI reads the container's peak memory after this run."""
+        256 MB. CI prints the container's peak memory after the whole smoke run, and fails
+        if anything in the container was OOM-killed."""
         times: list[float] = []
         for i in range(n):
             t = time.perf_counter()
@@ -361,7 +363,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("base_url", help="e.g. http://localhost:8000")
     p.add_argument("--burst", action="store_true", help="start with 7 simultaneous requests on a cold server")
     p.add_argument("--hostile", action="store_true",
-                   help="also upload a giant page, a giant amount and two storms of uploads (see above)")
+                   help="also upload a giant page, a giant amount, 12 scans in a row and two storms of uploads (see above)")
     p.add_argument("--storm-size", type=int, default=40,
                    help="uploads per storm in --hostile mode (default 40; 0 skips the storms)")
     p.add_argument("--row-size", type=int, default=12,

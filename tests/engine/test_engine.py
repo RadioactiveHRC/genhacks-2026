@@ -156,8 +156,10 @@ def test_giant_type_crop_stays_inside_the_memory_cap():
 
 
 def test_a_drawn_picture_stays_in_mupdfs_store_after_its_document_is_closed():
-    """Why free_pdf_cache exists. If MuPDF ever gives this memory back by itself, this test
-    fails, and the calls to free_pdf_cache can go."""
+    """Why free_pdf_cache is called after a document is closed. If MuPDF ever gives this
+    memory back by itself, this test fails, and those calls (the ones in a `finally`) can go.
+    The calls after each page stay either way: they keep one open document from holding the
+    pictures of all its pages at once."""
     pymupdf.TOOLS.store_shrink(100)
     with pymupdf.open(stream=pdfs.build_picture_pages(side=800), filetype="pdf") as doc:
         doc[0].get_pixmap(dpi=110)
