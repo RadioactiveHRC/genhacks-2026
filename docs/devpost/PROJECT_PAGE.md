@@ -1,6 +1,8 @@
 # TwoFace: the PDF says $4,200. Your AI agent reads $42,000.
 
-> Draft for the Devpost project page. Numbers come from `eval/results/report.md` (Dec 16 run). Re-check them after any re-run.
+> Draft for the Devpost project page. Every number comes from `eval/results/report.md` (Dec 16 run). If the benchmark is re-run, re-check them before pasting.
+>
+> Before pasting: add the live demo URL once Deployxa is connected, and pick the track **AI, Agentic Systems, Cybersecurity, and Dev Tools**.
 
 ## Inspiration
 AI agents now pay invoices, check pay stubs and underwrite loans by reading PDFs. They read the **text layer**. Humans read the **rendered page**. Those can be made to disagree: white text, invisible render mode, a shape drawn over a number, or a font that draws a "4" for the character "9". A human approves the invoice they see; the agent pays the one it reads.
@@ -22,18 +24,18 @@ Three layers, one page at a time to stay under 512 MB:
 `reconcile.py` combines the evidence per field and `verdict.py` decides. One shared Report JSON powers the FastAPI service, the React web demo, an MCP tool, a `@guard` decorator, and a CLI (`python -m twoface`, exit code usable as a CI gate).
 
 ## Challenges
-Real PDFs are messy: searchable scans and tagged PDFs use the same features attackers do. Our first engine flagged 36 of 79 harmless docs. Restricting checks to numeric tokens and requiring a rendered disagreement brought that to 2 of 79 while still blocking every attack.
+Real PDFs are messy: searchable scans and tagged PDFs use the same features attackers do. Structural checks alone (Layer 1) caught 87.5% of attacks but flagged 11.8% of harmless documents. Adding targeted OCR, so a field is only accused when what's painted actually disagrees with the text layer, raised detection to 100% and cut false alarms to 1.8%. Staying under 512 MB meant one page at a time and OCR on small crops only, never the full page.
 
 ## Accomplishments
-A reproducible benchmark (synthetic attacks, clean twins, hard benign and real benign PDFs with a held-out split) and confidence intervals, not just a demo.
+A reproducible benchmark, not just a demo: 72 attacks, 9 clean twins, 20 tricky benign docs and 81 real public PDFs, including 31 held out from tuning, with 95% confidence intervals. CI reruns it inside the same 512 MB Docker image we deploy.
 
 ## What we learned
 Defending agents means checking the gap between machine and human views, not just filtering prompts.
 
 ## What's next
-More document types (bank statements, W-2s), a browser extension, and baselines against existing PDF linters.
+A head-to-head against PhantomLint and Seenline (each needs its own toolchain, so we haven't run them yet), more document types such as W-2s, and measuring the optional vision tiebreaker.
 
 ## Built with
-Python, PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, Pydantic, FastAPI, Uvicorn, React, TypeScript, Vite, PDF.js, Docker, MCP.
+Python, PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, Pydantic, FastAPI, Uvicorn, httpx, MCP Python SDK, React, TypeScript, Vite, Docker, GitHub Actions, Deployxa.
 
-**AI tools used (disclosed per rules):** Claude Code (Anthropic) helped write and test code and docs. The optional Layer 3 uses a vision model API when a key is set.
+**AI tools and open source (the rules ask us to list them):** Claude Code (Anthropic) helped write and test code and docs. The optional Layer 3 calls a vision model API only when a key is set; the benchmark numbers above don't use it. All open-source libraries are listed above. All test documents are synthetic or public sample PDFs; no real personal data.
