@@ -35,9 +35,11 @@ All routes are under `/api`. The built web app is served at `/`.
 
 Send the same upload again after a few seconds. No other route is counted or turned away: the scenario routes and `GET /api/health` keep answering while the queue is full.
 
-**Too large (413).** An upload whose declared size is over the limit is refused the same way, before its file is read. Whatever an upload declares, the server counts what arrives and cuts the body off as soon as it passes the limit. Both get the same **413** and body as a file that is just over 5 MB.
+**Too large (413).** A form is a little bigger than the file inside it, so the limit on the whole request is 5 MB plus 256 KB. An upload that declares more than that is refused the same way, before its file is read. Whatever an upload declares, the server counts what arrives and cuts the body off as soon as it passes that size. A file that is only just over 5 MB fits inside the request limit: it is received and then refused. All three get the same **413** and body.
 
-**Too slow (408).** An upload has 120 seconds to arrive and may not go quiet for more than 20 seconds. After that it gets **408** with `{"detail": "The upload took too long to arrive. Try again."}`, so a connection that died half-way cannot hold a place in the queue. An upload holds its place while it arrives, so three slow uploads can keep the queue full, each for at most those 120 seconds.
+**Too slow (408).** An upload has 120 seconds to arrive and may not go quiet for more than 20 seconds. After that it gets **408** with `{"detail": "The upload took too long to arrive. Try again."}`, so a connection that died half-way cannot hold a place in the queue.
+
+A known limit: an upload holds its place while it arrives, while it waits and while it is checked. Three slow uploads can therefore keep the queue full, each for up to 120 seconds of arriving, and someone who sends again each time can keep it full for as long as they like. Other uploads get 503 meanwhile. The scenario routes and `GET /api/health` are not affected.
 
 ```jsonc
 // VerifyResponse

@@ -36,8 +36,8 @@ def free_pdf_cache() -> None:
 
     The price: a font or logo that several pages share is loaded again for each page. That
     is a few milliseconds a page for an ordinary font, and it reached 0.3 s over five pages
-    that shared one large font. (Colour profiles are the one thing documents share; loading
-    them again costs about 1 ms a document.)
+    that shared one large font. (The one thing documents share is the colour conversion
+    MuPDF sets up for a pair of colour profiles; building it again costs 1 to 2 ms a document.)
 
     Call it while no other thread is using PyMuPDF (the API holds its PDF lock).
     """

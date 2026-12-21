@@ -37,6 +37,7 @@ ENV OMP_THREAD_LIMIT=1
 # Give big blocks of memory back to the system when they are freed. Left alone, glibc raises
 # its own threshold to the size of the biggest block freed so far (up to 32 MB): after the
 # first 25 MB page picture, later ones are cut from the heap and stay with the process. A set
-# value switches that off, so every block of 1 MB or more is returned at once.
+# value switches that off: a block of 1 MB or more that the heap cannot supply from what it
+# already holds gets a mapping of its own, and that goes back to the system when it is freed.
 ENV MALLOC_MMAP_THRESHOLD_=1048576
 CMD sh -c "uvicorn twoface.api:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"
