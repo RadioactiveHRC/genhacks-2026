@@ -93,7 +93,7 @@ def pay_invoice(invoice): ...
 ```
 - **REST:** `curl -F file=@invoice.pdf http://localhost:8000/api/verify`
 - **MCP:** `python -m mcp_server.server` exposes `verify_financial_pdf` to any MCP client (Claude Desktop, Claude Code). See [docs/MCP.md](docs/MCP.md).
-- **CLI:** `python -m twoface invoice.pdf` prints one verdict per file; add `--json` for the full Report. The exit code works as a pipeline gate: 0 = every file PASS, 1 = a REVIEW, 2 = a BLOCK, 3 = a file could not be checked.
+- **CLI:** `python -m twoface invoice.pdf` prints one verdict per file, with the fields that differ; add `--json` for the full Report. The exit code works as a pipeline gate: 0 = every file PASS, 1 = a REVIEW, 2 = a BLOCK, 3 = a file could not be checked. When files differ, BLOCK wins. With a wildcard, write `python -m twoface -- *.pdf`: after `--`, a file whose name starts with `-` is read as a file, not as an option.
 
 ## Run it
 ```bash
