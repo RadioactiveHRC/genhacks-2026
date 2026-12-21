@@ -1,5 +1,6 @@
 """Every vector: the text layer says the poisoned value, the page shows the visible one."""
 
+import hashlib
 import io
 import tempfile
 import threading
@@ -13,7 +14,7 @@ from fontTools.ttLib.tables._h_m_t_x import table__h_m_t_x
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen.canvas import Canvas
 
-from attacks import docs, fonts, textpaths
+from attacks import docs, fonts, scenarios, textpaths
 from attacks.vectors import FOOLS, VECTORS
 from tests.attacks.helpers import EXTRACTORS, digits, ocr_value_after_label
 
@@ -90,16 +91,39 @@ def test_two_writers_of_one_font_file_do_not_collide(tmp_path, monkeypatch) -> N
     assert (cmap[ord("3")], cmap[ord("6")]) == ("eight", "zero")  # a whole, correct font
 
 
+def _forget_remapped_fonts(monkeypatch, tmp_dir) -> None:
+    """Until the test ends: an empty font cache in tmp_dir, and font tables that hold no
+    remapped font. Earlier tests in the same process have built some, and a font that is
+    already registered is not built again."""
+    tmp_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_dir))
+    remapped = set(fonts.FONT_PATHS) - {fonts.REGULAR, fonts.BOLD}
+    for table in ("_fonts", "_dynFaceNames"):  # font name -> font, and face name -> font
+        if hasattr(pdfmetrics, table):
+            kept = {k: f for k, f in getattr(pdfmetrics, table).items() if f.fontName not in remapped}
+            monkeypatch.setattr(pdfmetrics, table, kept)
+    monkeypatch.setattr(fonts, "FONT_PATHS", {n: fonts.FONT_PATHS[n] for n in (fonts.REGULAR, fonts.BOLD)})
+
+
+def test_a_failed_save_leaves_no_file_behind(tmp_path, monkeypatch) -> None:
+    """A full disk, say. The half-written temp file must go, and no font may appear."""
+    def disk_full(self, file, *args, **kwargs) -> None:
+        with open(file, "wb") as f:
+            f.write(b"half a font")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(TTFont, "save", disk_full)
+    with pytest.raises(OSError):
+        fonts._write_remapped_font({"9": "2"}, False, "DejaVuSansRtest", tmp_path / "DejaVuSansRtest.ttf")
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.fixture()
 def private_fonts(tmp_path, monkeypatch):
-    """An empty font cache, and private copies of the global font tables, so a font that a
-    test registers is gone again when the test ends."""
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    for table in ("_fonts", "_dynFaceNames"):
-        if hasattr(pdfmetrics, table):
-            monkeypatch.setattr(pdfmetrics, table, dict(getattr(pdfmetrics, table)))
-    monkeypatch.setattr(fonts, "FONT_PATHS", dict(fonts.FONT_PATHS))
-    return tmp_path / "twoface_fonts"
+    """The folder where this test's remapped fonts will be written. Nothing is in it yet, and
+    no remapped font is registered, so the test builds every font it uses and leaves none."""
+    _forget_remapped_fonts(monkeypatch, tmp_path)
+    return tmp_path / fonts.FONT_CACHE
 
 
 def test_threads_that_want_the_same_new_font_build_it_once(private_fonts, monkeypatch) -> None:
@@ -137,6 +161,31 @@ def test_a_remapped_font_is_the_same_bytes_whenever_it_is_built(tmp_path, monkey
         fonts._write_remapped_font({"9": "2"}, True, "DejaVuSansBtest", out)
         built.append(out.read_bytes())
     assert built[0] == built[1]
+
+
+def test_the_pay_stub_is_the_same_bytes_from_a_new_font_cache(tmp_path, monkeypatch) -> None:
+    """The whole way: the demo pay stub embeds a remapped font. Build it twice, each time with
+    an empty font cache and a different clock, as two servers started at different times do."""
+    built = []
+    for clock in (1_000_000, 2_000_000):
+        with monkeypatch.context() as fresh:
+            _forget_remapped_fonts(fresh, tmp_path / str(clock))
+            fresh.setattr(_h_e_a_d, "timestampNow", lambda clock=clock: clock)
+            built.append(scenarios._build("poisoned-paystub"))
+            assert len(list((tmp_path / str(clock) / fonts.FONT_CACHE).iterdir())) == 1  # the font was built here
+    assert built[0] == built[1]
+
+
+def test_a_font_left_by_older_code_is_not_reused(private_fonts) -> None:
+    """A cached font is used as it is. Fonts from before the fixed date live in the old
+    folder, so they must stay there: reusing one brings its old bytes into every new PDF."""
+    name = "DejaVuSansR" + hashlib.sha1(b"R3860").hexdigest()[:8]  # the name make_remapped_font gives this mapping
+    old_cache = private_fonts.parent / "twoface_fonts"
+    old_cache.mkdir()
+    (old_cache / f"{name}.ttf").write_bytes(b"a font file written by older code")
+    assert fonts.make_remapped_font({"3": "8", "6": "0"}) == name
+    assert fonts.FONT_PATHS[name] == str(private_fonts / f"{name}.ttf")
+    assert TTFont(fonts.FONT_PATHS[name]).getBestCmap()[ord("3")] == "eight"
 
 
 def _draw_as_paths() -> float:

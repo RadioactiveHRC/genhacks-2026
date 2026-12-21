@@ -30,6 +30,12 @@ FONT_PATHS: dict[str, str] = {REGULAR: REGULAR_PATH, BOLD: BOLD_PATH}
 _DIGIT_NAMES = {str(d): n for d, n in enumerate(
     ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"])}
 
+# Remapped fonts are kept in this folder inside the temp folder, so each one is built once
+# per machine. A file that is already there is used as it is, whatever code wrote it. So give
+# the folder a new name whenever _write_remapped_font writes different bytes for the same
+# mapping. (v1, "twoface_fonts", held fonts stamped with the time they were saved.)
+FONT_CACHE = "twoface_fonts_v2"
+
 # All threads in a process share reportlab's font registry, FONT_PATHS and the fontTools
 # fonts that textpaths.py keeps open. None of them is safe to use from two threads at once,
 # so hold this lock around every use. A web server builds documents from several threads.
@@ -76,7 +82,7 @@ def make_remapped_font(mapping: dict[str, str], bold: bool = False) -> str:
     with FONT_LOCK:
         if name in pdfmetrics.getRegisteredFontNames():
             return name
-        cache_dir = Path(tempfile.gettempdir()) / "twoface_fonts"
+        cache_dir = Path(tempfile.gettempdir()) / FONT_CACHE
         cache_dir.mkdir(exist_ok=True)
         out = cache_dir / f"{name}.ttf"
         if not out.exists():
@@ -92,6 +98,9 @@ def _write_remapped_font(mapping: dict[str, str], bold: bool, name: str, out: Pa
     FONT_LOCK only stops threads of this process. Another process (a second server worker,
     a test run, the benchmark) can write the same file at the same moment, so this function
     has to be safe with no lock at all.
+
+    If the process is killed between the save and the rename, one temp file (about 700 KB)
+    stays in the cache folder. Nothing reads it, and the next build is not affected.
     """
     # recalcTimestamp=False keeps DejaVu's own "modified" date. By default fontTools writes
     # the time of the save into the font, so the same mapping gave different bytes, and a
