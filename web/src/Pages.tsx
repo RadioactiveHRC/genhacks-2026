@@ -59,7 +59,7 @@ export function BenchmarkPage() {
               <tr key={v.vector}><td>{attackName(v.vector)}</td><td>{v.n ?? "—"}</td><td>{v.blocked ?? "—"}</td>
                 <td className="ratecell"><Bar value={v.rate} /> {pct(v.rate)}</td><td>{ci(v.ci)}</td>
                 <td>{pct(v.attack_success?.pypdf)}</td><td>{pct(v.attack_success?.pymupdf)}</td></tr>))}</tbody></table>
-          <p className="muted">Fooled = a plain text extractor, with no guard, read the attacker's value. Whether an agent then acted on it is the harmful-actions number above.</p>
+          <p className="muted">Fooled = a plain text extractor, with no guard, read the attacker's value. Whether an agent then acted on it is the harmful-actions number above (the demo agents read pypdf's text).</p>
         </section>)}
 
       {data.false_positives && (
