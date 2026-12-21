@@ -13,10 +13,10 @@ and by byte count, not a PDF -> 422), and /api/benchmark.
 happens when several judges open the demo right after a deploy.
 
 --hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
-a 600 pt amount, 12 uploads of a 5 MB noisy "scan" one after another, and two storms of
-40 uploads at once (a PDF padded to the 5 MB cap, then the scan). The 12 in a row must
-all be checked: the server used to keep up to 256 MB of pages it had already decoded, and
-was killed.
+a 600 pt amount, an 8 MB upload that declares no size (sent in chunks), 12 uploads of a
+5 MB noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to
+the 5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep
+up to 256 MB of pages it had already decoded, and was killed.
 A storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and
 /api/health keeps answering. Only use it on a build with the pixel caps and the store
 clean-up (twoface/render.py) and the upload gate (twoface/api.py); an older build goes
@@ -214,6 +214,25 @@ class Smoke:
         return True, (f"200, verdict {rep['verdict']}; {f.get('name')}: human sees {f.get('human_sees')}, "
                       f"agent reads {f.get('agent_reads')} ({f.get('status')})")
 
+    def no_declared_size(self, total: int = 8 * MB) -> tuple[bool, str]:
+        """An upload sent in chunks, with no Content-Length. Nothing announces that it is too
+        big, so the server has to count what arrives and stop reading at its limit."""
+        boundary = "twoface-smoke"
+        sent = 0
+
+        def body():
+            nonlocal sent
+            yield (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+                   "Content-Type: application/pdf\r\n\r\n").encode() + b"%PDF-1.4\n"
+            piece = b"0" * 65536
+            while sent < total:
+                sent += len(piece)
+                yield piece
+            yield f"\r\n--{boundary}--\r\n".encode()
+
+        r = self.http.post("/api/verify", content=body(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        return r.status_code == 413, f"{r.status_code} {r.text[:80]} ({sent / MB:.1f} MB sent, no size declared)"
+
     def in_a_row(self, data: bytes, n: int) -> tuple[bool, str]:
         """n uploads of one PDF, one after another; each must be checked. The server must not
         keep anything from one upload to the next: it used to keep every decoded page, up to
@@ -344,6 +363,7 @@ class Smoke:
         if hostile:
             self.check("POST /api/verify with a 100 x 100 inch page -> 200, smaller preview", self.hostile_page)
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
+            self.check("POST /api/verify, 8 MB in chunks with no declared size -> 413", self.no_declared_size)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""
         if hostile and row_size > 0:
             self.check(f"{row_size} uploads of a 5 MB noisy scan, one after another: each 200",

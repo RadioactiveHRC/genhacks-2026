@@ -422,6 +422,19 @@ def test_an_upload_that_goes_quiet_gives_its_place_back(monkeypatch):
     assert api._uploads.in_flight == 0
 
 
+def test_an_upload_that_keeps_sending_still_has_to_finish_in_time(monkeypatch):
+    """The silence limit alone would let a sender hold a place for ever with a byte now and
+    then. The limit on the whole upload does not care how lively the sender is."""
+    monkeypatch.setattr(api, "UPLOAD_SECONDS", 0.5)
+    pieces = [_FILE_PART] + [b"0"] * 200  # a piece every 50 ms: never quiet, never finished
+    started = time.monotonic()
+    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "content-length": "4000000"},
+                                                pieces, pause=0.05, stall=30)
+    assert (status, body) == (408, {"detail": api.TOO_SLOW_MESSAGE})
+    assert time.monotonic() - started < 5 and len(taken) < len(pieces)  # cut off long before the pieces ran out
+    assert api._uploads.in_flight == 0
+
+
 def test_a_slow_but_steady_upload_is_not_cut_off(monkeypatch):
     """The silence limit is about one gap, not about the whole upload: a slow connection that
     keeps sending must get through."""
