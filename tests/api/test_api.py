@@ -245,6 +245,7 @@ def _as_a_server_would(method: str, path: str, headers, chunks=(), stall: float 
                        pause: float = 0.0) -> tuple[int, dict, dict, list[int]]:
     """Call the app the way uvicorn does, with a body we hand over piece by piece.
     Returns (status, response headers, JSON body, the sizes of the pieces the app asked for).
+    The body is None when the answer has none (a redirect).
     `headers` is a dict, or a list of pairs when one header comes twice. A piece that is the
     last one of a complete body is a tuple (bytes, "end"). Each piece comes after `pause`
     seconds. When the pieces run out, the client first goes quiet for `stall` seconds and then
@@ -277,7 +278,7 @@ def _as_a_server_would(method: str, path: str, headers, chunks=(), stall: float 
     asyncio.run(api.app(scope, receive, send))
     start = next(m for m in sent if m["type"] == "http.response.start")
     body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
-    return start["status"], {k.decode(): v.decode() for k, v in start["headers"]}, json.loads(body), taken
+    return start["status"], {k.decode(): v.decode() for k, v in start["headers"]}, json.loads(body) if body else None, taken
 
 
 _FORM = {"content-type": "multipart/form-data; boundary=xyz"}
@@ -473,7 +474,9 @@ def test_only_uploads_are_counted(client, monkeypatch):
 
 
 def test_no_other_route_reads_a_body(monkeypatch):
-    """Why only the upload routes need a gate: a body sent to any other route is never asked for."""
+    """Why only the upload routes need a gate: a body sent to any other route is never asked for.
+    (What "/api/verify/" gets depends on whether the web app has been built: a redirect without
+    it, 405 with it. Neither reads the body.)"""
     megabyte = b"0" * (1024 * 1024)
     for method, path in [("POST", "/api/scenarios/poisoned-invoice/verify"), ("POST", "/api/scenarios/poisoned-invoice/agent"),
                          ("GET", "/api/health"), ("POST", "/api/health"), ("POST", "/api/verify/"), ("PUT", "/api/verify")]:
