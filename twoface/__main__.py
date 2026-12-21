@@ -2,11 +2,18 @@
 
     python -m twoface samples/poisoned-invoice.pdf
     python -m twoface --json invoice.pdf > report.json
-    python -m twoface --no-vision *.pdf       # never call the Layer 3 vision model
+    python -m twoface --no-vision -- *.pdf    # never call the Layer 3 vision model
 
-Exit code: 0 = every file PASS, 1 = at least one REVIEW, 2 = at least one BLOCK,
-3 = a file could not be checked, or the command line was wrong. Handy as a CI or
-pipeline gate: only 0 means every file was checked and passed.
+Exit code, for a CI or pipeline gate:
+    0  every file was checked and is PASS
+    1  at least one file is REVIEW
+    2  at least one file is BLOCK
+    3  a file could not be checked, or the command line was wrong
+When files differ, BLOCK wins, then "could not be checked", then REVIEW. A file that
+cannot be read must not hide a confirmed mismatch in another file.
+
+Put `--` before file names that come from a wildcard or from other people. After it,
+a file called `-v.pdf` is a file, not an option.
 """
 
 from __future__ import annotations
@@ -20,6 +27,8 @@ from .errors import TwoFaceError
 
 EXIT = {"PASS": 0, "REVIEW": 1, "BLOCK": 2}
 EXIT_ERROR = 3
+# Which code wins when the files of one run differ (see the module docstring).
+PRECEDENCE = (EXIT["BLOCK"], EXIT_ERROR, EXIT["REVIEW"], EXIT["PASS"])
 MARK = {"PASS": "PASS  ", "REVIEW": "REVIEW", "BLOCK": "BLOCK "}
 
 
@@ -56,26 +65,54 @@ def _fmt(report, verbose: bool, ocr_ran: bool) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = _Parser(prog="python -m twoface",
-                description="Flag PDFs whose numbers an AI agent reads differ from what humans see.")
-    p.add_argument("pdfs", nargs="+", help="PDF files to check")
-    p.add_argument("--json", action="store_true", help="print the full Report JSON (a list when several files)")
+    # File names often come from a wildcard, and a file can be called anything. So: no
+    # abbreviations (`--js`), and no `-h`: a file named `-h.pdf` used to print the help
+    # and exit 0, which a pipeline reads as "all files passed".
+    p = _Parser(prog="python -m twoface", allow_abbrev=False, add_help=False,
+                description="Flag PDFs whose numbers an AI agent reads differ from what humans see.",
+                epilog="Exit code: 0 all PASS, 1 a REVIEW, 2 a BLOCK, 3 a file could not be checked. "
+                       "Put -- before file names that come from a wildcard.")
+    p.add_argument("pdfs", nargs="*", metavar="PDF", help="PDF files to check")
+    p.add_argument("--help", action="store_true", help="show this help and exit")
+    p.add_argument("--json", action="store_true",
+                   help="print the Report as JSON: one object for one file, a list for several. "
+                        "A file that could not be checked is {filename, verdict: null, error}")
     p.add_argument("--no-vision", action="store_true", help="skip the Layer 3 vision tiebreaker")
     p.add_argument("-v", "--verbose", action="store_true", help="also list fields that match")
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
-    from .engine import verify_pdf  # imported here so --help and usage errors don't load PyMuPDF
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.help:
+        if args.pdfs:  # help next to files is a mistake or a planted file name: never exit 0
+            parser.error("--help cannot be combined with files (put -- before file names)")
+        parser.print_help()
+        return 0
+    if not args.pdfs:
+        parser.error("no PDF files given")
 
-    worst, reports, ocr_was_off = 0, [], False
+    import pymupdf  # imported here so --help and usage errors don't load PyMuPDF
+
+    from .engine import verify_pdf
+
+    # MuPDF prints its own "MuPDF error: ..." lines for a damaged PDF, on stdout by default.
+    # stdout carries our report, and with --json it must be nothing but JSON.
+    pymupdf.set_messages(fd=2)
+
+    codes: set[int] = set()
+    results: list[dict] = []  # for --json: one entry per file, in the order given
+    ocr_was_off = False
     for path in args.pdfs:
         try:
-            report = verify_pdf(path, use_vision=False if args.no_vision else None)
-        except TwoFaceError as e:
-            print(f"[ERROR ] {path}: {e}", file=sys.stderr)
-            worst = max(worst, EXIT_ERROR)
+            # filename=path: two files called invoice.pdf in different folders stay apart.
+            report = verify_pdf(path, filename=path, use_vision=False if args.no_vision else None)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop the others being checked
+            why = str(e) if isinstance(e, TwoFaceError) else f"unexpected {type(e).__name__}: {e}"
+            print(f"[ERROR ] {path}: {why}", file=sys.stderr)
+            results.append({"filename": path, "verdict": None, "error": why})
+            codes.add(EXIT_ERROR)
             continue
         code = EXIT[report.verdict.value]
         ocr_ran = "layer2" in report.layers_used
@@ -85,18 +122,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # that draws one digit as another leaves no structural trace.
             ocr_was_off = True
             code = max(code, EXIT["REVIEW"])
-        worst = max(worst, code)
+        codes.add(code)
         if args.json:
-            reports.append(report.model_dump(mode="json"))
+            results.append(report.model_dump(mode="json"))
         else:
             print(_fmt(report, args.verbose, ocr_ran))
     if ocr_was_off:
         print("warning: TWOFACE_LAYERS turned OCR off, so the text was not compared with the page. "
               "The exit code is at least 1; unset TWOFACE_LAYERS for a real check.", file=sys.stderr)
     if args.json:
-        out = reports[0] if len(reports) == 1 and len(args.pdfs) == 1 else reports
-        print(json.dumps(out, indent=2))
-    return worst
+        print(json.dumps(results[0] if len(args.pdfs) == 1 else results, indent=2))
+    return next(code for code in PRECEDENCE if code in codes)
 
 
 if __name__ == "__main__":
