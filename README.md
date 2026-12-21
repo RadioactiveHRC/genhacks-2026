@@ -93,6 +93,7 @@ def pay_invoice(invoice): ...
 ```
 - **REST:** `curl -F file=@invoice.pdf http://localhost:8000/api/verify`
 - **MCP:** `python -m mcp_server.server` exposes `verify_financial_pdf` to any MCP client (Claude Desktop, Claude Code). See [docs/MCP.md](docs/MCP.md).
+- **CLI:** `python -m twoface invoice.pdf [more.pdf ...]` prints PASS, REVIEW or BLOCK per file with the mismatched fields. Add `--json` for machine output. Exit code 0 PASS, 1 REVIEW, 2 BLOCK, 3 unreadable, so it can gate a CI job.
 
 ## Run it
 ```bash
