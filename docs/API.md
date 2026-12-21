@@ -22,7 +22,7 @@ All routes are under `/api`. The built web app is served at `/`.
 | `GET /api/scenarios` | `SCENARIOS` list |
 | `GET /api/scenarios/{id}/pdf` | `application/pdf` (so judges can download the file and try it in other tools) |
 | `POST /api/scenarios/{id}/verify` | `VerifyResponse` |
-| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages or not a PDF; **503** if the server is busy; **408** if the upload takes too long to arrive (see below) |
+| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages, not a PDF, or a PDF that cannot be read; **503** if the server is busy; **408** if the upload takes too long to arrive (see below) |
 | `POST /api/scenarios/{id}/agent?guard=true\|false` | `AgentRunResponse` |
 | `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **503** and **408** as `POST /api/verify` |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |

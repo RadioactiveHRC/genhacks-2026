@@ -60,6 +60,28 @@ def test_verify_upload_ok_and_rejections(client):
     assert client.post("/api/verify", files={"file": ("big.pdf", big, "application/pdf")}).status_code == 413
 
 
+@pytest.mark.parametrize("route", ["/api/verify", "/api/agent"])
+@pytest.mark.parametrize("error", ["LimitReachedError", "PdfReadError", "RecursionError"])
+def test_a_pdf_that_pypdf_cannot_read_is_a_422_not_a_500(monkeypatch, caplog, route, error):
+    """pypdf gives the text the agent reads. It refuses a stream that would unpack to
+    something huge (LimitReachedError), and it is stricter than MuPDF about damaged files.
+    Either way the upload could not be checked, and the answer has to say so. The log names
+    the kind of error and nothing more: the message of a pypdf error can quote the file."""
+    import pypdf.errors
+
+    kind = getattr(pypdf.errors, error, RecursionError)
+
+    def refuse(pdf_bytes, extractor):
+        raise kind("Invalid object: b'Jane Doe, account 12345'")
+
+    monkeypatch.setattr(api, "extract_text", refuse)
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        r = _upload(client, route)
+    assert (r.status_code, r.json()) == (422, {"detail": "That PDF could not be read."})
+    assert kind.__name__ in caplog.text and "Jane Doe" not in caplog.text
+    assert api._uploads.in_flight == 0
+
+
 @pytest.mark.parametrize("inches", [100, 200])
 def test_giant_page_gets_a_smaller_preview(client, inches):
     """A tiny PDF with one huge page OOM-killed the 512 MB container (100 in) or hit MuPDF's
@@ -571,7 +593,7 @@ def test_a_crashed_upload_gives_its_place_back(monkeypatch):
     def crash(*args):
         raise RuntimeError("the engine fell over")
 
-    monkeypatch.setattr(api, "extract_text", crash)
+    monkeypatch.setattr(api, "_build_response", crash)  # after the PDF was read: an error nobody expects
     client = TestClient(api.app, raise_server_exceptions=False)
     assert _upload(client).status_code == 500
     assert api._uploads.in_flight == 0

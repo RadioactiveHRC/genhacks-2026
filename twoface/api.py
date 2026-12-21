@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import threading
 import time
@@ -35,6 +36,8 @@ from twoface import __version__, verify_pdf
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
 from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache
 from twoface.schema import Report, Verdict
+
+log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "fixtures" / "reports"
@@ -396,7 +399,14 @@ def _unanalyzed_report(filename: str, pdf_bytes: bytes) -> Report:
 def _verify_bytes(pdf_bytes: bytes, filename: str) -> tuple[Report, list[str], bool]:
     """Verify an uploaded PDF. Returns (report, agent_text per page, mock?)."""
     _check_pdf(pdf_bytes)
-    text = extract_text(pdf_bytes, "pypdf")
+    try:
+        text = extract_text(pdf_bytes, "pypdf")
+    except Exception as exc:  # noqa: BLE001 - pypdf cannot read it, or refuses to unpack something huge
+        # The agent's reader is the one that failed, so there is nothing to compare. A 422 says
+        # so; left alone, the error became a 500. The log gets the kind of error only: its
+        # message can quote the file.
+        log.warning("the text reader could not read an upload: %s", type(exc).__name__)
+        raise NotAPDF("That PDF could not be read.") from exc
     if not _forced_mock():
         try:
             return verify_pdf(pdf_bytes, filename=filename, max_pages=MAX_PAGES, max_bytes=MAX_BYTES), text, False
