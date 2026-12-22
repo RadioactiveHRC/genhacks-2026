@@ -45,6 +45,19 @@ def test_a_normal_crop_is_drawn_exactly_as_before():
     assert (pix.width, pix.height, pix.samples) == (plain.width, plain.height, plain.samples)
 
 
+def test_a_page_right_at_the_cap_stays_under_it_once_its_edges_are_rounded():
+    """By its exact size this page is 100 pixels under the cap at 110 DPI. MuPDF rounds each
+    edge outward to a whole pixel, and that alone would put the picture over the cap."""
+    side = (MAX_PAGE_PIXELS - 100) ** 0.5 * 72 / 110
+    doc = pymupdf.open()
+    page = doc.new_page(width=side, height=side)
+    assert page.rect.width * page.rect.height * (110 / 72) ** 2 < MAX_PAGE_PIXELS
+    plain = page.get_pixmap(dpi=110, alpha=False)
+    assert plain.width * plain.height > MAX_PAGE_PIXELS  # what the cap by exact area alone would draw
+    pix, dpi = render_capped(page, 110, MAX_PAGE_PIXELS)
+    assert pix.width * pix.height <= MAX_PAGE_PIXELS and dpi == 109
+
+
 @pytest.mark.parametrize("width,height", ABSURD)
 @pytest.mark.parametrize("cap,gray", [(MAX_PAGE_PIXELS, False), (MAX_CROP_PIXELS, True)])
 def test_the_pixel_caps_hold_for_any_page_size(width, height, cap, gray):

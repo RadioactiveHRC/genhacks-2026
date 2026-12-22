@@ -65,6 +65,17 @@ def test_five_pages_of_noise_come_back_small(client, harsh):
         assert page["dpi"] < api.RENDER_DPI
         assert abs(pix.width - page["width"] * page["dpi"] / 72) <= 2  # the DPI it reports is the one it used
     assert len(r.content) <= 5 * api.MAX_PREVIEW_BYTES * 4 / 3 + 64 * 1024  # base64 is 4 bytes for every 3
+    assert len(r.content) < 7 * 1024 * 1024  # what docs/API.md promises, in plain numbers
+
+
+def test_a_page_larger_than_a3_gets_a_preview_of_at_most_two_and_a_half_megapixels(client):
+    """docs/API.md gives this number to the web app, so it is written out here, not read from the code."""
+    doc = pymupdf.open()
+    doc.new_page(width=1440, height=1440).insert_text((72, 72), "Total Due: $1,250.00")  # 20 x 20 inches: 4.8 MP at 110 DPI
+    page = upload(client, doc.tobytes())[0]
+    kind, _, pix = picture(page)
+    assert kind == "png" and 2_000_000 < pix.width * pix.height <= 2_500_000
+    assert page["dpi"] == 78 and isinstance(page["dpi"], int)
 
 
 def test_a_picture_page_under_the_limit_stays_a_png(client):
