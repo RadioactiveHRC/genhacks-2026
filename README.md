@@ -98,7 +98,7 @@ def pay_invoice(invoice): ...
 
 ## Run it
 ```bash
-pip install -c constraints.txt -r requirements-dev.txt   # app + test packages; also needs the tesseract-ocr system package
+pip install -c constraints.txt -r requirements-dev.txt   # Python 3.12 to 3.14; app + test packages; also needs the tesseract-ocr system package
 cd web && npm ci && npm run build && cd ..
 uvicorn twoface.api:app --port 8000      # open http://localhost:8000
 
