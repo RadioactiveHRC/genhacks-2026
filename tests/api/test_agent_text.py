@@ -168,6 +168,14 @@ def test_half_pairs_become_the_replacement_character_and_nothing_else_changes():
     assert _writable("Total Due: $4,200.00") == "Total Due: $4,200.00"
 
 
+def test_out_of_every_character_there_is_exactly_the_half_pairs_are_replaced():
+    every = "".join(map(chr, range(0x110000)))
+    written = _writable(every)
+    changed = [i for i, (before, after) in enumerate(zip(every, written)) if before != after]
+    assert changed == list(range(0xD800, 0xE000)) and all(written[i] == "\ufffd" for i in changed)
+    written.encode("utf-8")  # and what is left can be written down
+
+
 @pytest.mark.parametrize("extractor", ["pypdf", "pymupdf"])
 @pytest.mark.parametrize("what", HALF_PAIRS)
 def test_the_text_of_a_pdf_can_always_be_written_down(what, extractor):
