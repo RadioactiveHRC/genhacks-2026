@@ -181,16 +181,19 @@ def _preview(page: "pymupdf.Page") -> tuple[float, str, bytes]:
     page gets); the same pixels as a JPEG (a scan: a Letter page of grain is 2 MB as PNG and
     0.2 MB as JPEG); then a JPEG of fewer pixels. The last step is for pictures made to be
     incompressible, and it always ends, because each try has fewer pixels than the one before.
+
+    The page is drawn once. The last step scales the picture it already has: drawing the page
+    again for each try made a page that takes 13 s to draw hold the PDF lock for 24 s.
     """
     pix, dpi = render_capped(page, RENDER_DPI, MAX_PAGE_PIXELS)
     kind, data = "png", pix.tobytes("png")
     while len(data) > MAX_PREVIEW_BYTES:
         if kind == "jpeg":  # JPEG was not enough: its size goes with the pixel count, so cut that
-            fewer = int(pix.width * pix.height * MAX_PREVIEW_BYTES / len(data) * 0.8)
-            smaller, at = render_capped(page, RENDER_DPI, max(fewer, 1))
+            side = (MAX_PREVIEW_BYTES / len(data) * 0.8) ** 0.5  # what is kept of each side
+            smaller = pymupdf.Pixmap(pix, max(1, int(pix.width * side)), max(1, int(pix.height * side)), None)
             if smaller.width * smaller.height >= pix.width * pix.height:
                 break  # down to a pixel or two: only a limit of a few hundred bytes gets here
-            pix, dpi = smaller, at
+            pix, dpi = smaller, dpi * smaller.width / pix.width
         kind, data = "jpeg", pix.tobytes("jpeg", jpg_quality=PREVIEW_JPEG_QUALITY)
     return dpi, kind, data
 
