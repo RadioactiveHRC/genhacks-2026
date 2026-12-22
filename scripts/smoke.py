@@ -13,14 +13,15 @@ and by byte count, not a PDF -> 422), and /api/benchmark.
 happens when several judges open the demo right after a deploy.
 
 --hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
-a 600 pt amount, an 8 MB upload that declares no size (sent in chunks), 12 uploads of a
-5 MB noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to
-the 5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep
-up to 256 MB of pages it had already decoded, and was killed.
+a page 1,000,000 points square, a 600 pt amount, five large pages of noise (their previews
+came back as 160 MB of JSON), an 8 MB upload that declares no size (sent in chunks), 12
+uploads of a 5 MB noisy "scan" one after another, and two storms of 40 uploads at once (a
+PDF padded to the 5 MB cap, then the scan). The 12 in a row must all be checked: the server
+used to keep up to 256 MB of pages it had already decoded, and was killed.
 A storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and
 /api/health keeps answering. Only use it on a build with the pixel caps and the store
-clean-up (twoface/render.py) and the upload gate (twoface/api.py); an older build goes
-down. It uploads about 450 MB in all, so on a shared live site pass a smaller --row-size
+clean-up (twoface/render.py), the preview limit and the upload gate (twoface/api.py); an
+older build goes down. It uploads about 450 MB in all, so on a shared live site pass a smaller --row-size
 and --storm-size (0 skips that part).
 
 Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a required check failed.
@@ -34,7 +35,6 @@ import concurrent.futures as cf
 import json
 import os
 import random
-import struct
 import sys
 import threading
 import time
@@ -58,6 +58,8 @@ AGENT_EXPECTED = {
     ("benign-invoice", True): "PAY",
 }
 MB = 1024 * 1024
+PREVIEW_PIXELS = 2_500_000  # twoface.render.MAX_PAGE_PIXELS
+PREVIEW_BYTES = MB          # twoface.api.MAX_PREVIEW_BYTES: one page's picture, before base64
 
 
 def make_pdf(pages: int, filler_bytes: int = 0) -> bytes:
@@ -100,6 +102,32 @@ def make_scan_pdf(target: int = 5 * MB - 64 * 1024) -> bytes:
         else:
             hi = mid - 1
     return best
+
+
+def make_noise_pdf(pages: int = 5, side_px: int = 2826) -> bytes:
+    """Large square pages that all draw one picture of noise. Noise cannot be compressed, so
+    the PNG preview of each page was as big as its raw pixels: 24 MB a page under the old cap
+    on pixels, 160 MB of JSON for five. Synthetic (seed 1337)."""
+    noise = pymupdf.Pixmap(pymupdf.csRGB, side_px, side_px, random.Random(1337).randbytes(side_px * side_px * 3), False)
+    picture = noise.tobytes("jpeg", jpg_quality=20)
+    doc = pymupdf.open()
+    xref = 0
+    for _ in range(pages):
+        page = doc.new_page(width=side_px * 72 / 110, height=side_px * 72 / 110)  # the picture, pixel for pixel, at 110 DPI
+        xref = page.insert_image(page.rect, stream=None if xref else picture, xref=xref)
+        page.insert_text((72, 102), "Total Due: $1,250.00", fontsize=12)
+    data = doc.tobytes(garbage=3)
+    doc.close()
+    assert len(data) < 5 * MB, len(data)
+    return data
+
+
+def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:
+    """A page's preview from an answer: (png or jpeg, its bytes, width, height)."""
+    head, b64 = page["image"].split(",", 1)
+    data = base64.b64decode(b64)
+    pix = pymupdf.Pixmap(data)
+    return head.removeprefix("data:image/").removesuffix(";base64"), len(data), pix.width, pix.height
 
 
 class Smoke:
@@ -188,18 +216,33 @@ class Smoke:
         body = r.json()
         return r.status_code == 200 and isinstance(body, dict) and "headline" in body, f"{r.status_code} keys {sorted(body)[:6]}"
 
-    def hostile_page(self) -> tuple[bool, str]:
-        """A 100 x 100 inch page: its 110 DPI preview alone would need 363 MB."""
+    def hostile_page(self, side_pt: float = 7200) -> tuple[bool, str]:
+        """A 100 x 100 inch page: its 110 DPI preview alone would need 363 MB. A page
+        1,000,000 points square is worse: at 1 DPI, the lowest whole DPI, it is still 552 MB."""
         doc = pymupdf.open()
-        doc.new_page(width=7200, height=7200).insert_text((72, 72), "Total due: $4,200.00", fontsize=12)
+        doc.new_page(width=side_pt, height=side_pt).insert_text((72, 72), "Total due: $4,200.00", fontsize=12)
         r = self.upload("/api/verify", doc.tobytes(), "huge-page.pdf")
         doc.close()
         if r.status_code != 200:
             return False, f"{r.status_code} {r.text[:100]}"
         page = r.json()["pages"][0]
-        png = base64.b64decode(page["image"].split(",", 1)[1])
-        width, height = struct.unpack(">II", png[16:24])  # the PNG header's IHDR chunk
-        return width * height <= 8_000_000, f"200, preview {width}x{height} px at {page['dpi']} DPI"
+        kind, _, width, height = preview_of(page)
+        return width * height <= PREVIEW_PIXELS, f"200, {kind} preview {width}x{height} px at {page['dpi']} DPI"
+
+    def hostile_noise(self) -> tuple[bool, str]:
+        """Five large pages of noise: each preview must fit the limit, so the answer stays small."""
+        data = make_noise_pdf()
+        t = time.perf_counter()
+        r = self.upload("/api/verify", data, "noise.pdf")
+        took = time.perf_counter() - t
+        if r.status_code != 200:
+            return False, f"{r.status_code} {r.text[:100]}"
+        previews = [preview_of(page) for page in r.json()["pages"]]
+        largest = max(size for _, size, _, _ in previews)
+        kinds = ", ".join(sorted({kind for kind, _, _, _ in previews}))
+        ok = len(previews) == 5 and largest <= PREVIEW_BYTES and len(r.content) <= 8 * MB
+        return ok, (f"200 in {took:.1f}s for a {len(data) / MB:.1f} MB PDF: 5 previews ({kinds}), largest {largest / MB:.2f} MB, "
+                    f"answer {len(r.content) / MB:.1f} MB")
 
     def hostile_type(self) -> tuple[bool, str]:
         """One 600 pt amount: Layer 2's OCR crop used to be 80-226 megapixels."""
@@ -362,7 +405,10 @@ class Smoke:
                    lambda: self.responsive_during_upload(five))
         if hostile:
             self.check("POST /api/verify with a 100 x 100 inch page -> 200, smaller preview", self.hostile_page)
+            self.check("POST /api/verify with a page 1,000,000 points square -> 200, smaller preview",
+                       lambda: self.hostile_page(1_000_000))
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
+            self.check("POST /api/verify with five large pages of noise -> 200, a small answer", self.hostile_noise)
             self.check("POST /api/verify, 8 MB in chunks with no declared size -> 413", self.no_declared_size)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""
         if hostile and row_size > 0:
@@ -383,7 +429,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("base_url", help="e.g. http://localhost:8000")
     p.add_argument("--burst", action="store_true", help="start with 7 simultaneous requests on a cold server")
     p.add_argument("--hostile", action="store_true",
-                   help="also upload a giant page, a giant amount, 12 scans in a row and two storms of uploads (see above)")
+                   help="also upload giant pages, a giant amount, pages of noise, 12 scans in a row and two storms of uploads (see above)")
     p.add_argument("--storm-size", type=int, default=40,
                    help="uploads per storm in --hostile mode (default 40; 0 skips the storms)")
     p.add_argument("--row-size", type=int, default=12,

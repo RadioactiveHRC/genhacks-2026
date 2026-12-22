@@ -103,13 +103,13 @@ def test_page_previews_leave_nothing_in_mupdfs_store(client, monkeypatch):
     """The preview of each page is where most of a scan's memory went: MuPDF kept the decoded
     picture after the document was closed (see free_pdf_cache)."""
     at_page_start: list[int] = []
-    real = api.capped_dpi
+    real = api.render_capped
 
     def watched(*args):
         at_page_start.append(mupdf_store_bytes())
         return real(*args)
 
-    monkeypatch.setattr(api, "capped_dpi", watched)
+    monkeypatch.setattr(api, "render_capped", watched)
     pymupdf.TOOLS.store_shrink(100)
     r = client.post("/api/verify", files={"file": ("scan.pdf", build_picture_pages(pages=3), "application/pdf")})
     assert r.status_code == 200 and len(r.json()["pages"]) == 3
