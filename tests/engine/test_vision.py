@@ -1,4 +1,7 @@
+from pathlib import Path
+
 import httpx
+import pytest
 
 from twoface import layer3_vision as v
 
@@ -62,3 +65,48 @@ def test_unwritable_cache_is_skipped(monkeypatch, tmp_path):
     blocker.write_text("x")
     monkeypatch.setenv("TWOFACE_CACHE_DIR", str(blocker / "sub"))
     assert v.read_value(b"q") == "5"
+
+
+def test_a_cached_answer_gets_its_name_only_when_it_is_complete(monkeypatch, tmp_path):
+    """Another process may read the cache at any moment, so a file with the final name must
+    always hold a whole answer: it is written under a temp name and then renamed."""
+    setup(monkeypatch, tmp_path, "openai", {"choices": [{"message": {"content": "$4,200.00"}}]})
+    renames = []
+    real = v.os.replace
+
+    def watched(src, dst):
+        renames.append((Path(src).read_text(), Path(dst).exists(), Path(src).parent == Path(dst).parent))
+        return real(src, dst)
+
+    monkeypatch.setattr(v.os, "replace", watched)
+    assert v.read_value(b"img") == "$4,200.00"
+    # Complete before the rename, no final file until then, and in the same folder (a rename
+    # from another folder may be a copy, which is not one step).
+    assert renames == [("$4,200.00", False, True)]
+    cached = list(tmp_path.iterdir())
+    assert [f.suffix for f in cached] == [".txt"] and cached[0].read_text() == "$4,200.00"  # and no temp file is left
+
+
+@pytest.mark.parametrize("failing", ["the write", "the rename"])
+def test_a_failed_cache_write_leaves_nothing_behind(monkeypatch, tmp_path, failing):
+    """A disk that fills up half-way must not leave "$4," in the cache as if it were the
+    answer, nor a temp file for every failed try."""
+    calls = setup(monkeypatch, tmp_path, "openai", {"choices": [{"message": {"content": "$4,200.00"}}]})
+
+    def half_then_fail(self, text, *args, **kwargs):
+        with open(self, "w") as f:
+            f.write(text[:3])
+        raise OSError("No space left on device")
+
+    def refuse(src, dst):
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as broken:
+        if failing == "the write":
+            broken.setattr(Path, "write_text", half_then_fail)
+        else:
+            broken.setattr(v.os, "replace", refuse)
+        assert v.read_value(b"img") == "$4,200.00"  # the answer still comes back
+        assert list(tmp_path.iterdir()) == []
+    assert v.read_value(b"img") == "$4,200.00" and len(calls) == 2  # nothing was cached, so the model was asked again
+    assert [f.suffix for f in tmp_path.iterdir()] == [".txt"]
