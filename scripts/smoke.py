@@ -7,13 +7,16 @@
 Checks: /api/health (real engine, not mock), the web app, the 3 demo scenarios
 (BLOCK, BLOCK, PASS with the expected values), the agent guard on and off, uploads
 (a poisoned PDF, the 5-page cap, more than 5 pages -> 422, over 5 MB -> 413 by header
-and by byte count, not a PDF -> 422), and /api/benchmark.
+and by byte count, not a PDF -> 422, a PDF with a broken page tree -> 422), paths the
+file system refuses, and /api/benchmark.
 
 --burst first sends 7 requests at once, before anything is cached. That's what
 happens when several judges open the demo right after a deploy.
 
 --hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
-a 600 pt amount, an 8 MB upload that declares no size (sent in chunks), 12 uploads of a
+a 600 pt amount, an upload in chunks that declares no size and never ends (the server
+must answer 413 at its limit; behind a proxy that holds an upload back until it is
+complete this cannot pass, so it only counts against a local server), 12 uploads of a
 5 MB noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to
 the 5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep
 up to 256 MB of pages it had already decoded, and was killed.
@@ -34,11 +37,15 @@ import concurrent.futures as cf
 import json
 import os
 import random
+import select
+import socket
+import ssl
 import struct
 import sys
 import threading
 import time
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 import httpx
 import pymupdf
@@ -109,6 +116,8 @@ class Smoke:
         self.http = httpx.Client(base_url=self.base, timeout=timeout, follow_redirects=True)
         self.results: list[dict[str, Any]] = []
         self.poisoned_pdf = b""
+        # Talking to the server itself, with no proxy in between that might hold an upload back?
+        self.local = urlsplit(self.base).hostname in ("localhost", "127.0.0.1", "::1")
 
     def check(self, name: str, fn: Callable[[], tuple[bool, str]], required: bool = True) -> bool:
         start = time.perf_counter()
@@ -214,24 +223,71 @@ class Smoke:
         return True, (f"200, verdict {rep['verdict']}; {f.get('name')}: human sees {f.get('human_sees')}, "
                       f"agent reads {f.get('agent_reads')} ({f.get('status')})")
 
-    def no_declared_size(self, total: int = 8 * MB) -> tuple[bool, str]:
-        """An upload sent in chunks, with no Content-Length. Nothing announces that it is too
-        big, so the server has to count what arrives and stop reading at its limit."""
+    def no_declared_size(self, total: int = 6 * MB, wait: float = 10.0) -> tuple[bool, str]:
+        """An upload sent in chunks with no Content-Length, a little over the limit, and never
+        finished. Nothing announces that it is too big, so the server has to count what
+        arrives and answer when the count passes its limit. A server that only measured the
+        upload once it had all of it would wait here for an end that never comes. (httpx
+        cannot send half a request, so this one goes over a plain socket.)"""
+        url = urlsplit(self.base)
+        port = url.port or (443 if url.scheme == "https" else 80)
+        sock = socket.create_connection((url.hostname, port), timeout=self.timeout)
+        if url.scheme == "https":
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=url.hostname)
         boundary = "twoface-smoke"
-        sent = 0
+        first = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+                 "Content-Type: application/pdf\r\n\r\n").encode() + b"%PDF-1.4\n"
+        piece = b"0" * 65536
+        sent, answer = 0, b""
 
-        def body():
-            nonlocal sent
-            yield (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
-                   "Content-Type: application/pdf\r\n\r\n").encode() + b"%PDF-1.4\n"
-            piece = b"0" * 65536
-            while sent < total:
-                sent += len(piece)
-                yield piece
-            yield f"\r\n--{boundary}--\r\n".encode()
+        def answered(seconds: float) -> bool:
+            nonlocal answer
+            if not answer and select.select([sock], [], [], seconds)[0]:
+                answer = sock.recv(4096)
+            return bool(answer)
 
-        r = self.http.post("/api/verify", content=body(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        return r.status_code == 413, f"{r.status_code} {r.text[:80]} ({sent / MB:.1f} MB sent, no size declared)"
+        try:
+            sock.sendall((f"POST {url.path}/api/verify HTTP/1.1\r\nHost: {url.netloc}\r\n"
+                          f"Content-Type: multipart/form-data; boundary={boundary}\r\n"
+                          "Transfer-Encoding: chunked\r\n\r\n").encode() + b"%x\r\n" % len(first) + first + b"\r\n")
+            try:
+                while sent < total and not answered(0):
+                    sock.sendall(b"%x\r\n" % len(piece) + piece + b"\r\n")
+                    sent += len(piece)
+            except OSError:
+                pass  # the server has answered and hung up while we were still sending
+            started = time.perf_counter()
+            try:
+                answered(wait)  # the body is not finished, and never will be
+            except OSError:
+                pass
+            waited = time.perf_counter() - started
+        finally:
+            sock.close()
+        status = answer.split(b"\r\n", 1)[0].decode("latin-1") or "no answer"
+        return b" 413 " in answer[:16], (f"{status} after {sent / MB:.1f} MB of a body that never ends "
+                                         f"(waited {waited:.1f}s of {wait:.0f}s for the answer)")
+
+    def broken_pdf(self) -> tuple[bool, str]:
+        """A PDF that opens, and whose page tree then leads nowhere. It used to be a 500."""
+        objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[null]/Count 1>>"]
+        out, at = b"%PDF-1.7\n", []
+        for number, body in enumerate(objects, 1):
+            at.append(len(out))
+            out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+        table = b"".join(b"%010d 00000 n \n" % a for a in at)
+        out += b"xref\n0 3\n0000000000 65535 f \n" + table + b"trailer\n<</Size 3/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(out)
+        seen = []
+        for route in ("/api/verify", "/api/agent"):
+            r = self.upload(route, out)
+            seen.append(f"{route} {r.status_code} {r.text[:50]}")
+        return all(" 422 " in line and "could not be read" in line for line in seen), "; ".join(seen)
+
+    def odd_paths(self) -> tuple[bool, str]:
+        """Paths the file system refuses (a null byte, a name of 300 letters) are not ours to
+        crash on: any answer but a server error will do."""
+        seen = {name: self.http.get(path).status_code for name, path in (("/%00", "/%00"), ("/a%00b", "/a%00b"), ("300 letters", "/" + "a" * 300))}
+        return all(status < 500 for status in seen.values()), ", ".join(f"{k} -> {v}" for k, v in seen.items())
 
     def in_a_row(self, data: bytes, n: int) -> tuple[bool, str]:
         """n uploads of one PDF, one after another; each must be checked. The server must not
@@ -357,13 +413,16 @@ class Smoke:
         self.check("POST /api/verify with a non-PDF -> 422",
                    lambda: self.expect_status("/api/verify", b"hello, not a pdf\n" * 100, 422, "notes.txt"))
         self.check("POST /api/agent with 6 pages -> 422", lambda: self.expect_status("/api/agent", make_pdf(6), 422))
+        self.check("a PDF with a broken page tree -> 422 on both upload routes", self.broken_pdf)
+        self.check("GET with a path the file system refuses -> no server error", self.odd_paths)
         self.check("GET /api/benchmark returns the summary JSON", self.benchmark)
         self.check("/api/health answers within 2 s during a 5-page upload",
                    lambda: self.responsive_during_upload(five))
         if hostile:
             self.check("POST /api/verify with a 100 x 100 inch page -> 200, smaller preview", self.hostile_page)
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
-            self.check("POST /api/verify, 8 MB in chunks with no declared size -> 413", self.no_declared_size)
+            self.check("POST /api/verify in chunks, no declared size, never finished -> 413 at the limit",
+                       self.no_declared_size, required=self.local)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""
         if hostile and row_size > 0:
             self.check(f"{row_size} uploads of a 5 MB noisy scan, one after another: each 200",
