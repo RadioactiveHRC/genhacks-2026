@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from tests.engine.pdfs import build_picture_pages, mupdf_store_bytes
 from twoface import api
+from twoface.errors import SettingError
 
 
 @pytest.fixture()
@@ -35,6 +36,60 @@ def _upload(client, route="/api/verify", data=None):
 def test_health(client):
     body = client.get("/api/health").json()
     assert body["ok"] is True and body["mock"] is True
+    assert body["layers"] == []  # mock mode checks nothing
+
+
+def test_health_says_which_layers_an_upload_is_checked_with(monkeypatch):
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.delenv("TWOFACE_LAYERS", raising=False)
+    monkeypatch.delenv("TWOFACE_VISION_PROVIDER", raising=False)
+    monkeypatch.setattr(api, "_engine_ok", True)
+    client = TestClient(api.app)
+    assert client.get("/api/health").json()["layers"] == ["layer1", "layer2"]
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")  # OCR switched off: health must not look the same
+    assert client.get("/api/health").json()["layers"] == ["layer1"]
+    monkeypatch.setenv("TWOFACE_LAYERS", "1,2,3")
+    monkeypatch.setenv("TWOFACE_VISION_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    assert client.get("/api/health").json()["layers"] == ["layer1", "layer2", "layer3"]
+
+
+def test_a_layers_setting_we_do_not_know_stops_the_start(monkeypatch):
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.setattr(api, "_engine_ok", None)
+    monkeypatch.setenv("TWOFACE_LAYERS", "12")  # a missing comma
+    with pytest.raises(SettingError, match="TWOFACE_LAYERS='12'"):
+        with TestClient(api.app):  # `with` runs the app's startup, like uvicorn does
+            pass
+    assert api._engine_ok is None  # it stopped before anything else was tried
+
+
+def test_ocr_on_and_no_tesseract_to_run_stops_the_start(monkeypatch):
+    """Started anyway, health listed layer 2 while every number came back REVIEW."""
+    import pytesseract
+
+    from twoface import layer2_numeric_ocr as layer2
+
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.delenv("TWOFACE_LAYERS", raising=False)
+    monkeypatch.setattr(layer2, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "/no/such/tesseract")
+    with pytest.raises(SettingError, match="tesseract program cannot be run"):
+        with TestClient(api.app):
+            pass
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")  # structure only: nothing here needs Tesseract
+    with TestClient(api.app) as started:
+        assert started.get("/api/health").json()["layers"] == ["layer1"]
+
+
+def test_mock_mode_starts_whatever_the_layers_setting_says(monkeypatch):
+    import pytesseract
+
+    monkeypatch.setenv("TWOFACE_MOCK", "1")  # the engine is never called, so its settings do not matter
+    monkeypatch.setenv("TWOFACE_LAYERS", "12")
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "/no/such/tesseract")  # nor does Tesseract
+    with TestClient(api.app) as started:
+        assert started.get("/api/health").json()["layers"] == []
 
 
 def test_scenarios_and_pdf(client):

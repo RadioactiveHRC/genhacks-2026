@@ -151,7 +151,9 @@ class Smoke:
     def health(self) -> tuple[bool, str]:
         r = self.http.get("/api/health")
         body = r.json()
-        return r.status_code == 200 and body.get("ok") is True and body.get("mock") is False, f"{r.status_code} {body}"
+        real = body.get("ok") is True and body.get("mock") is False
+        ocr = {"layer1", "layer2"} <= set(body.get("layers") or [])  # a site with OCR switched off is not the product
+        return r.status_code == 200 and real and ocr, f"{r.status_code} {body}"
 
     def web(self, path: str) -> tuple[bool, str]:
         r = self.http.get(path)
@@ -410,7 +412,7 @@ class Smoke:
     # ------------------------------------------------------------------ run
 
     def run(self, burst: bool = False, hostile: bool = False, storm_size: int = 40, row_size: int = 12) -> bool:
-        self.check("GET /api/health is ok and not mock", self.health)
+        self.check("GET /api/health is ok, not mock, and runs layers 1 and 2", self.health)
         if burst:
             self.check("7 requests at once on a cold server all return 200", self.burst)
         self.check("GET / serves the web app", lambda: self.web("/"))
