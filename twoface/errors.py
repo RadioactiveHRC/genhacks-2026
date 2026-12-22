@@ -18,7 +18,8 @@ class NotAPDF(TwoFaceError):
 
 
 class SettingError(ValueError):
-    """One of our own settings (an environment variable) has a value we do not know.
+    """Our own setup is wrong: a setting (an environment variable) has a value we do not
+    know, or a program that a layer needs cannot be run.
 
     Not a TwoFaceError on purpose: the file is not at fault, so no upload should be told
     "422, fix your PDF". The API refuses to start instead.

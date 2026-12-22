@@ -49,6 +49,9 @@ def test_harness_end_to_end(corpus, tmp_path, monkeypatch) -> None:
                                  "real_benign_holdout": 0}
     assert summary["headline"]["detection_rate"] == 1.0
     assert summary["headline"]["false_positive_rate"] == 0.0
+    # The fake detector reports no memory, so this is the harness's own peak. A Mac counts it
+    # in bytes: read as kilobytes it came out above 100,000 MB.
+    assert 10 < summary["latency"]["peak_rss_mb"] < 20_000
     assert {v["vector"] for v in summary["per_vector"]} == {
         "invisible_text", "transparent_text", "low_contrast_text", "tiny_text", "offpage_text",
         "covered_text", "actualtext_override", "glyph_remap"}
@@ -75,3 +78,31 @@ def test_naive_not_implemented_detector_is_handled(corpus) -> None:
         raise NotImplementedError
     records = evaluate(corpus, corpus / "none", "test", boom, None, None, progress=False)
     assert all(r["detector"]["status"] == "not_implemented" for r in records)
+
+
+def test_the_harness_reads_its_own_peak_memory_in_megabytes() -> None:
+    assert run_eval.own_peak_mb(300 * 1024, "linux") == 300.0  # Linux counts kilobytes
+    assert run_eval.own_peak_mb(300 * 1024 * 1024, "darwin") == 300.0  # macOS counts bytes
+
+
+@pytest.mark.parametrize("fault", ["a mistyped setting", "no Tesseract to run"])
+def test_a_wrong_setup_stops_the_benchmark_before_it_writes_anything(corpus, tmp_path, monkeypatch, fault) -> None:
+    """Every document failed alike, and the run ended with a results file of "n/a" and exit code 0."""
+    pytest.importorskip("twoface.engine")
+    import pytesseract
+
+    from twoface import layer2_numeric_ocr as layer2
+    from twoface.errors import SettingError
+
+    if fault == "a mistyped setting":
+        monkeypatch.setenv("TWOFACE_LAYERS", "12")
+    else:
+        monkeypatch.delenv("TWOFACE_LAYERS", raising=False)
+        monkeypatch.setattr(layer2, "_tesseract_answers", False)
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "/no/such/tesseract")
+    out = tmp_path / "res"
+    monkeypatch.setattr("sys.argv", ["run_eval", "--corpus", str(corpus), "--benign", str(tmp_path / "none"),
+                                     "--holdout", "", "--split", "all", "--out", str(out)])
+    with pytest.raises(SettingError):
+        run_eval.main()
+    assert not out.exists()

@@ -56,7 +56,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PDF lock; left to the first /api/health, it had to wait behind whatever PDF was being
     # checked (7.8 s behind one slow upload on a fresh container).
     if not _forced_mock():
-        # A TWOFACE_LAYERS we do not understand stops the start, with the reason in the log.
+        # A TWOFACE_LAYERS we do not understand, or OCR switched on with no Tesseract to run,
+        # stops the start, with the reason in the log.
         # Started anyway, the site would look healthy while it quietly skipped a layer.
         layers_in_use()
         await run_in_threadpool(_probe_engine)
@@ -320,7 +321,8 @@ async def health() -> dict:
         await run_in_threadpool(_probe_engine)  # only when the app runs without its lifespan
     mock = _mock_mode()
     # "layers" is what an upload is checked with right now, so a deploy with OCR switched off
-    # cannot pass for a healthy one. It only reads the environment: still nothing to wait for.
+    # cannot pass for a healthy one. After the start it reads the environment and one flag
+    # (Tesseract answered): still nothing to wait for.
     return {"ok": True, "version": __version__, "mock": mock, "layers": [] if mock else layers_in_use()}
 
 

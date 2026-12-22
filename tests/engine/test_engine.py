@@ -117,6 +117,37 @@ def test_a_layers_value_we_do_not_know_is_an_error_not_a_silent_off(monkeypatch,
     assert not issubclass(SettingError, TwoFaceError)  # so the API can never answer it with a 422
 
 
+@pytest.mark.parametrize("program", ["/no/such/tesseract", "/bin/echo"])  # missing, or not Tesseract at all
+def test_ocr_switched_on_with_no_tesseract_to_run_is_an_error_not_a_quiet_review(monkeypatch, program):
+    """It used to start, list layer 2 as running, and answer REVIEW for every number."""
+    import pytesseract
+
+    monkeypatch.setattr(layer2, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", program)
+    for value in ("", "1,2", "2", "3", "1,2,3"):
+        monkeypatch.setenv("TWOFACE_LAYERS", value)
+        with pytest.raises(SettingError, match="tesseract program cannot be run"):
+            engine.layers_in_use()
+        with pytest.raises(SettingError):  # before the file is looked at: it is not the file's fault
+            verify_pdf(b"this is not a PDF")
+    assert layer2._tesseract_answers is False  # a failure is not remembered as a yes
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")  # layer 1 needs no Tesseract
+    assert engine.layers_in_use() == ["layer1"]
+    assert verify_pdf(pdfs.build(pdfs.clean)).layers_used == ["layer1"]
+
+
+def test_tesseract_is_asked_for_once_not_on_every_check(monkeypatch):
+    import pytesseract
+
+    asked: list[int] = []
+    monkeypatch.setattr(layer2, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract, "get_tesseract_version", lambda: asked.append(1))
+    monkeypatch.delenv("TWOFACE_LAYERS", raising=False)
+    for _ in range(3):
+        assert engine.layers_in_use() == ["layer1", "layer2"]
+    assert asked == [1]  # the health check asks on every call, so the answer is kept
+
+
 @pytest.mark.parametrize("value, used", [
     (None, ["layer1", "layer2"]), ("", ["layer1", "layer2"]), (" ", ["layer1", "layer2"]),
     ("1", ["layer1"]), ("1,", ["layer1"]), ("1,2", ["layer1", "layer2"]), (" 1 , 2 ", ["layer1", "layer2"]),

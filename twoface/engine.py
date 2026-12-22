@@ -3,8 +3,10 @@
 One page at a time (512 MB budget): tokens -> Layer 1 -> OCR crops -> reconcile,
 then the page and what MuPDF decoded for it are released before the next one.
 
-Env TWOFACE_LAYERS: "1" = structural only, "1,2" = + OCR, "1,2,3" (default) = + vision.
-Any other value is an error (SettingError): a typo must not switch a layer off quietly.
+Env TWOFACE_LAYERS: 1, 2 and 3 separated by commas. "1" = structural only, "1,2" = + OCR,
+"1,2,3" (default) = + vision. Layer 1 always runs and 3 brings 2 along, so "2" means "1,2".
+Anything else is an error (SettingError): a typo must not switch a layer off quietly. So is
+OCR switched on with no tesseract program to run.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from . import layer3_vision
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
-from .layer2_numeric_ocr import read_candidate, reread
+from .layer2_numeric_ocr import read_candidate, reread, require_tesseract
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
@@ -84,10 +86,13 @@ def layers_in_use(use_vision: Optional[bool] = None) -> list[str]:
     """What a check runs right now, in the words of Report.layers_used.
 
     Layer 1 always runs. Layer 3 needs layer 2's crops, so asking for 3 brings 2 along, and
-    3 itself runs only when a vision provider and its key are set.
+    3 itself runs only when a vision provider and its key are set. A layer that is asked for
+    and cannot run is an error (SettingError), never a layer quietly left out.
     """
     layers = active_layers()
     ocr = "2" in layers or "3" in layers
+    if ocr:
+        require_tesseract()
     vision = "3" in layers and use_vision is not False and layer3_vision.available()
     return ["layer1"] + (["layer2"] if ocr else []) + (["layer3"] if vision else [])
 

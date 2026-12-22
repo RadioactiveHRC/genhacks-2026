@@ -5,7 +5,7 @@ This file and `twoface/schema.py` are the agreement between Agent A (engine) and
 ## Python
 | Function | Owner | Notes |
 |---|---|---|
-| `twoface.verify_pdf(source, *, filename=None, use_vision=None, max_pages=5, max_bytes=5MB) -> Report` | A | `source` = path or bytes. Raises `PDFTooLarge`, `TooManyPages`, `NotAPDF`. |
+| `twoface.verify_pdf(source, *, filename=None, use_vision=None, max_pages=5, max_bytes=5MB) -> Report` | A | `source` = path or bytes. Raises `PDFTooLarge`, `TooManyPages`, `NotAPDF`. Also `SettingError` when our own setup is wrong (`TWOFACE_LAYERS` has a value it does not know, or OCR is on and Tesseract cannot be run): that one is a `ValueError`, not a `TwoFaceError`, so code that catches the three above does not catch it. |
 | `twoface.wrapper.guard(...)`, `twoface.wrapper.safe_text(report)` | A | A decorator that blocks agent actions unless the verdict is PASS. |
 | `attacks.scenarios.SCENARIOS`, `attacks.scenarios.scenario_pdf(id) -> bytes` | A | Ids: `poisoned-invoice`, `poisoned-paystub`, `benign-invoice`. |
 | `agents.extract.extract_text(pdf_bytes, extractor="pypdf") -> list[str]` | B | One string per page. `"pypdf"` is LangChain's default loader; `"pymupdf"` is also supported. |
@@ -18,7 +18,7 @@ All routes are under `/api`. The built web app is served at `/`.
 
 | Method & path | Returns |
 |---|---|
-| `GET /api/health` | `{"ok": true, "version": "0.1.0", "mock": false, "layers": ["layer1", "layer2"]}`. `layers` is what an upload is checked with right now, in the words of `Report.layers_used`; it is `[]` in mock mode |
+| `GET /api/health` | `{"ok": true, "version": "0.1.0", "mock": false, "layers": ["layer1", "layer2"]}`. `layers` is what an upload is checked with right now, in the words of `Report.layers_used`: `layer2` is listed only if Tesseract answered when it was first asked, and `layer3` only if a vision provider and its key are set (the key is not tried). It is `[]` in mock mode |
 | `GET /api/scenarios` | `SCENARIOS` list |
 | `GET /api/scenarios/{id}/pdf` | `application/pdf` (so judges can download the file and try it in other tools) |
 | `POST /api/scenarios/{id}/verify` | `VerifyResponse` |
@@ -27,7 +27,7 @@ All routes are under `/api`. The built web app is served at `/`.
 | `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **400**, **503** and **408** as `POST /api/verify`, and **422** for an unknown `agent` or a `guard` that is not true or false |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |
 
-**Layers.** `TWOFACE_LAYERS` chooses what the engine runs: `1` (structure only), `1,2` (plus OCR) or `1,2,3` (plus the vision model, which also needs a provider and its key). Unset or empty means all three. Any other value, such as `12`, is an error: the server refuses to start and the log says why, because a mistyped value used to switch OCR off with no sign of it. Check `layers` in `GET /api/health` after a deploy; `scripts/smoke.py` fails if layer 1 or 2 is missing.
+**Layers.** `TWOFACE_LAYERS` chooses what the engine runs. It takes `1`, `2` and `3` separated by commas, and nothing else: `1` is structure only, `1,2` adds OCR, and `1,2,3` adds the vision model (which also needs a provider and its key). Layer 1 always runs and `3` brings `2` along, so `2` alone means `1,2`. Unset or empty means all three. Anything else, such as `12`, is an error: the server refuses to start and the log says why, because a mistyped value used to switch OCR off with no sign of it. The server also refuses to start when OCR is on and the `tesseract` program cannot be run; it used to start and answer REVIEW for every number. Mock mode (`TWOFACE_MOCK=1`) uses no engine, so it starts whatever these are. Check `layers` in `GET /api/health` after a deploy; `scripts/smoke.py` fails if layer 1 or 2 is missing.
 
 **Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. An upload is a request to a route that takes a file: today a `POST` to `/api/verify` or `/api/agent`. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
 

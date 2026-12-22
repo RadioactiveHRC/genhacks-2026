@@ -64,9 +64,30 @@ def test_a_layers_setting_we_do_not_know_stops_the_start(monkeypatch):
     assert api._engine_ok is None  # it stopped before anything else was tried
 
 
+def test_ocr_on_and_no_tesseract_to_run_stops_the_start(monkeypatch):
+    """Started anyway, health listed layer 2 while every number came back REVIEW."""
+    import pytesseract
+
+    from twoface import layer2_numeric_ocr as layer2
+
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.delenv("TWOFACE_LAYERS", raising=False)
+    monkeypatch.setattr(layer2, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "/no/such/tesseract")
+    with pytest.raises(SettingError, match="tesseract program cannot be run"):
+        with TestClient(api.app):
+            pass
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")  # structure only: nothing here needs Tesseract
+    with TestClient(api.app) as started:
+        assert started.get("/api/health").json()["layers"] == ["layer1"]
+
+
 def test_mock_mode_starts_whatever_the_layers_setting_says(monkeypatch):
+    import pytesseract
+
     monkeypatch.setenv("TWOFACE_MOCK", "1")  # the engine is never called, so its settings do not matter
     monkeypatch.setenv("TWOFACE_LAYERS", "12")
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "/no/such/tesseract")  # nor does Tesseract
     with TestClient(api.app) as started:
         assert started.get("/api/health").json()["layers"] == []
 
