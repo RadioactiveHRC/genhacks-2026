@@ -48,6 +48,28 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build the image (the Dockerfile Deployxa uses)
         run: docker build -t twoface .
+      - name: The image holds exactly the versions constraints.txt pins
+        run: |
+          docker run --rm twoface pip freeze --all > freeze.txt
+          python3 - <<'EOF'
+          import re, sys
+
+          def pins(path):
+              found = {}
+              for line in open(path):
+                  line = line.strip()
+                  if line and not line.startswith("#"):
+                      name, _, version = line.partition("==")
+                      found[re.sub(r"[-_.]+", "-", name).lower()] = version
+              return found
+
+          pinned, installed = pins("constraints.txt"), pins("freeze.txt")
+          bad = [f"{name}: installed {version or '(not a plain version)'}, pinned {pinned.get(name, '(nothing)')}"
+                 for name, version in installed.items()
+                 if name not in {"pip", "setuptools", "wheel"} and pinned.get(name) != version]
+          print("\n".join(bad) or f"all {len(installed)} installed packages match")
+          sys.exit(1 if bad or not installed else 0)
+          EOF
       - name: Start it with a hard 512 MB limit and no swap
         run: |
           docker run -d --name twoface --memory=512m --memory-swap=512m -p 8000:8000 twoface
