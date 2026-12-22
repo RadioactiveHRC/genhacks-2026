@@ -15,9 +15,10 @@ from typing import Optional
 
 # Every run of spaces below is possessive ("*+": it never gives a character back). The runs
 # sit next to each other, so with plain "*" a label followed by n spaces and no value made
-# the matcher try every way to share the spaces out among them: about n^3 tries, minutes for
-# a few hundred spaces, with every other request waiting. A space given back could only be
-# taken by the next run, so the possessive form finds exactly the same matches in one pass.
+# the matcher try every way to share the spaces out among them: about n^3 ways, each up to n
+# steps long. 300 spaces took about 2 seconds and 700 most of a minute, with every other
+# request waiting. A space given back could only be taken by the next run, so the possessive
+# form finds exactly the same matches in one pass.
 _SPACES = r"[ \t]*+"
 # Money like $4,200.00, 4200.00, $ 4,200 (optional $, optional cents).
 _MONEY = r"\$?\s*+(\d[\d,]*(?:\.\d{1,2})?)"

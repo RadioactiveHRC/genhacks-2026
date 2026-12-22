@@ -23,8 +23,8 @@ AMOUNT_LABELS = [ap_agent.AMOUNT_LABELS, underwriter.NET_PAY_LABELS, underwriter
 TOKEN_LABELS = [ap_agent.ACCOUNT_LABELS, ap_agent.ROUTING_LABELS]
 
 # --- the patterns as they were, to compare against -----------------------------------------
-# With plain "*" the runs of spaces could share the spaces out in about n^3 ways. The new
-# patterns must find exactly what these found.
+# With plain "*" the four runs of spaces could share n spaces out in about n^3 ways, so a
+# match that failed took about n^4 steps. The new patterns must find exactly what these found.
 _OLD_MONEY = r"\$?\s*(\d[\d,]*(?:\.\d{1,2})?)"
 _OLD_GAP = r"[ \t]*:?[ \t]*\r?\n?[ \t]*"
 
@@ -108,7 +108,7 @@ def test_the_comparison_would_notice_a_pattern_that_reads_differently(monkeypatc
 
 def test_megabytes_of_spaces_after_a_label_are_read_in_seconds():
     """A 1 KB PDF can hold a label and a megabyte of spaces. With the old patterns 700 spaces
-    took about 50 seconds and 2,000 would have taken a quarter of an hour, and nothing else was
+    took about 50 seconds, twice as many took about 16 times as long, and nothing else was
     answered meanwhile. It runs in a process of its own, so that if the patterns ever go back
     this test fails after 60 seconds instead of hanging the whole run."""
     code = """

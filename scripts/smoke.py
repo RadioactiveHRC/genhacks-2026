@@ -291,7 +291,7 @@ class Smoke:
 
     def hostile_spaces(self, spaces: int = 700, limit: float = 5.0) -> tuple[bool, str]:
         """A label followed by hundreds of spaces and no amount, in a PDF of about 1 KB. The
-        demo agent's patterns once took about n^3 steps on that: 700 spaces held the whole
+        demo agent's patterns once took about n^4 steps on that: 700 spaces held the whole
         server, health check included, for most of a minute."""
         text = b"BT /F1 12 Tf 50 700 Td (Total" + b" " * spaces + b") Tj ET"
         data = raw_pdf([
