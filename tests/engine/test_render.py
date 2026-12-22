@@ -80,6 +80,18 @@ def test_a_huge_square_page_keeps_its_shape():
     assert dpi == pytest.approx(pix.width / 1e6 * 72, rel=0.01)  # and the DPI it reports is the one it used
 
 
+def test_an_ocr_crop_keeps_its_own_cap_not_the_previews():
+    """The cap for a crop (4 megapixels) is higher than the cap for a preview (2.5). A crop of
+    3 megapixels must therefore reach Tesseract at full size: drawn at the preview's cap it
+    would lose a fifth of its pixels, on exactly the large type that is hard to read small."""
+    assert MAX_PAGE_PIXELS < 3_000_000 < MAX_CROP_PIXELS
+    doc = pymupdf.open()
+    page = doc.new_page(width=1200, height=800)
+    clip = pymupdf.Rect(0, 0, 720, 144)  # 10 x 2 inches: 3.0 megapixels at 387 DPI
+    img, _ = layer2._prepare(page, clip, dpi=387)
+    assert (img.width - 40, img.height - 40) == (3870, 774)  # the white border is 20 pixels a side
+
+
 def test_giant_type_on_a_giant_page_stays_inside_the_memory_cap():
     """The 600 pt amount of test_engine.py, 500 times bigger. Its crop is the whole page."""
     doc = pymupdf.open(stream=pdfs.build_page_of_size(2e6, 1e6), filetype="pdf")

@@ -7,22 +7,26 @@
 Checks: /api/health (real engine, not mock), the web app, the 3 demo scenarios
 (BLOCK, BLOCK, PASS with the expected values), the agent guard on and off, uploads
 (a poisoned PDF, the 5-page cap, more than 5 pages -> 422, over 5 MB -> 413 by header
-and by byte count, not a PDF -> 422), and /api/benchmark.
+and by byte count, not a PDF -> 422, a PDF with a broken page tree -> 422), paths the
+file system refuses, and /api/benchmark.
 
 --burst first sends 7 requests at once, before anything is cached. That's what
 happens when several judges open the demo right after a deploy.
 
 --hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
 a page 1,000,000 points square, a 600 pt amount, five large pages of noise (their previews
-came back as 160 MB of JSON), an 8 MB upload that declares no size (sent in chunks), 12
-uploads of a 5 MB noisy "scan" one after another, and two storms of 40 uploads at once (a
-PDF padded to the 5 MB cap, then the scan). The 12 in a row must all be checked: the server
-used to keep up to 256 MB of pages it had already decoded, and was killed.
+came back as 160 MB of JSON), a label followed by 700 spaces (it once froze the server for
+most of a minute), an upload in chunks that declares no size and never ends (the server
+must answer 413 at its limit; behind a proxy that holds an upload back until it is
+complete this cannot pass, so it only counts against a local server), 12 uploads of a 5 MB
+noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to the
+5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep up
+to 256 MB of pages it had already decoded, and was killed.
 A storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and
 /api/health keeps answering. Only use it on a build with the pixel caps and the store
-clean-up (twoface/render.py), the preview limit and the upload gate (twoface/api.py); an
-older build goes down. It uploads about 450 MB in all, so on a shared live site pass a smaller --row-size
-and --storm-size (0 skips that part).
+clean-up (twoface/render.py), the preview limit (twoface/api.py) and the upload gate
+(twoface/gate.py); an older build goes down. It uploads about 450 MB in all, so on a shared
+live site pass a smaller --row-size and --storm-size (0 skips that part).
 
 Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a required check failed.
 """
@@ -30,18 +34,21 @@ Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a require
 from __future__ import annotations
 
 import argparse
-import base64
 import concurrent.futures as cf
 import json
-import os
-import random
+import select
+import socket
+import ssl
 import sys
 import threading
 import time
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 import httpx
 import pymupdf
+
+from smoke_pdfs import MB, make_noise_pdf, make_pdf, make_scan_pdf, preview_of, raw_pdf
 
 # scenario id -> (verdict, field name, human sees, agent reads)
 EXPECTED = {
@@ -57,77 +64,8 @@ AGENT_EXPECTED = {
     ("poisoned-paystub", True): "BLOCKED",
     ("benign-invoice", True): "PAY",
 }
-MB = 1024 * 1024
 PREVIEW_PIXELS = 2_500_000  # twoface.render.MAX_PAGE_PIXELS
 PREVIEW_BYTES = MB          # twoface.api.MAX_PREVIEW_BYTES: one page's picture, before base64
-
-
-def make_pdf(pages: int, filler_bytes: int = 0) -> bytes:
-    """A small valid PDF. `filler_bytes` of random data (which won't compress) makes it big."""
-    doc = pymupdf.open()
-    for i in range(pages):
-        page = doc.new_page()
-        page.insert_text((72, 72), f"Smoke test page {i + 1}. Amount due: $1,234.56", fontsize=12)
-    if filler_bytes:
-        doc.embfile_add("filler.bin", os.urandom(filler_bytes))
-    data = doc.tobytes()
-    doc.close()
-    return data
-
-
-def make_scan_pdf(target: int = 5 * MB - 64 * 1024) -> bytes:
-    """One Letter page that is a full-page grainy picture, like a rough scan, just under the
-    5 MB cap. Grain doesn't compress, so the server's preview and its response are big too.
-    Synthetic (seed 1337): no real document."""
-    w, h = 2550, 3300  # Letter at 300 DPI
-    noise = random.Random(1337).randbytes(w * h * 3)
-    grain = noise.translate(bytes(int(245 * 0.65 + v * 0.35) for v in range(256)))  # light grain on white paper
-    pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, grain, False)
-
-    def build(quality: int) -> bytes:
-        doc = pymupdf.open()
-        page = doc.new_page(width=612, height=792)
-        page.insert_image(page.rect, stream=pix.tobytes("jpeg", jpg_quality=quality))
-        page.insert_text((72, 102), "Total Due: $1,250.00", fontsize=12)
-        data = doc.tobytes()
-        doc.close()
-        return data
-
-    best, lo, hi = build(5), 6, 95  # the highest JPEG quality that still fits under the cap
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        data = build(mid)
-        if len(data) <= target:
-            best, lo = data, mid + 1
-        else:
-            hi = mid - 1
-    return best
-
-
-def make_noise_pdf(pages: int = 5, side_px: int = 2826) -> bytes:
-    """Large square pages that all draw one picture of noise. Noise cannot be compressed, so
-    the PNG preview of each page was as big as its raw pixels: 24 MB a page under the old cap
-    on pixels, 160 MB of JSON for five. Synthetic (seed 1337)."""
-    noise = pymupdf.Pixmap(pymupdf.csRGB, side_px, side_px, random.Random(1337).randbytes(side_px * side_px * 3), False)
-    picture = noise.tobytes("jpeg", jpg_quality=20)
-    doc = pymupdf.open()
-    xref = 0
-    for _ in range(pages):
-        page = doc.new_page(width=side_px * 72 / 110, height=side_px * 72 / 110)  # the picture, pixel for pixel, at 110 DPI
-        xref = page.insert_image(page.rect, stream=None if xref else picture, xref=xref)
-        page.insert_text((72, 102), "Total Due: $1,250.00", fontsize=12)
-    data = doc.tobytes(garbage=3)
-    doc.close()
-    assert len(data) < 5 * MB, len(data)
-    return data
-
-
-def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:
-    """A page's preview from an answer: (png or jpeg, its bytes, width, height)."""
-    head, b64 = page["image"].split(",", 1)
-    data = base64.b64decode(b64)
-    pix = pymupdf.Pixmap(data)
-    return head.removeprefix("data:image/").removesuffix(";base64"), len(data), pix.width, pix.height
 
 
 class Smoke:
@@ -137,6 +75,8 @@ class Smoke:
         self.http = httpx.Client(base_url=self.base, timeout=timeout, follow_redirects=True)
         self.results: list[dict[str, Any]] = []
         self.poisoned_pdf = b""
+        # Talking to the server itself, with no proxy in between that might hold an upload back?
+        self.local = urlsplit(self.base).hostname in ("localhost", "127.0.0.1", "::1")
 
     def check(self, name: str, fn: Callable[[], tuple[bool, str]], required: bool = True) -> bool:
         start = time.perf_counter()
@@ -158,7 +98,9 @@ class Smoke:
     def health(self) -> tuple[bool, str]:
         r = self.http.get("/api/health")
         body = r.json()
-        return r.status_code == 200 and body.get("ok") is True and body.get("mock") is False, f"{r.status_code} {body}"
+        real = body.get("ok") is True and body.get("mock") is False
+        ocr = {"layer1", "layer2"} <= set(body.get("layers") or [])  # a site with OCR switched off is not the product
+        return r.status_code == 200 and real and ocr, f"{r.status_code} {body}"
 
     def web(self, path: str) -> tuple[bool, str]:
         r = self.http.get(path)
@@ -257,24 +199,82 @@ class Smoke:
         return True, (f"200, verdict {rep['verdict']}; {f.get('name')}: human sees {f.get('human_sees')}, "
                       f"agent reads {f.get('agent_reads')} ({f.get('status')})")
 
-    def no_declared_size(self, total: int = 8 * MB) -> tuple[bool, str]:
-        """An upload sent in chunks, with no Content-Length. Nothing announces that it is too
-        big, so the server has to count what arrives and stop reading at its limit."""
+    def no_declared_size(self, total: int = 6 * MB, wait: float = 10.0) -> tuple[bool, str]:
+        """An upload sent in chunks with no Content-Length, a little over the limit, and never
+        finished. Nothing announces that it is too big, so the server has to count what
+        arrives and answer when the count passes its limit. A server that only measured the
+        upload once it had all of it would wait here for an end that never comes. (httpx
+        cannot send half a request, so this one goes over a plain socket.)"""
+        url = urlsplit(self.base)
+        port = url.port or (443 if url.scheme == "https" else 80)
+        sock = socket.create_connection((url.hostname, port), timeout=self.timeout)
+        if url.scheme == "https":
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=url.hostname)
         boundary = "twoface-smoke"
-        sent = 0
+        first = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+                 "Content-Type: application/pdf\r\n\r\n").encode() + b"%PDF-1.4\n"
+        piece = b"0" * 65536
+        sent, answer = 0, b""
 
-        def body():
-            nonlocal sent
-            yield (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
-                   "Content-Type: application/pdf\r\n\r\n").encode() + b"%PDF-1.4\n"
-            piece = b"0" * 65536
-            while sent < total:
-                sent += len(piece)
-                yield piece
-            yield f"\r\n--{boundary}--\r\n".encode()
+        def answered(seconds: float) -> bool:
+            nonlocal answer
+            if not answer and select.select([sock], [], [], seconds)[0]:
+                answer = sock.recv(4096)
+            return bool(answer)
 
-        r = self.http.post("/api/verify", content=body(), headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        return r.status_code == 413, f"{r.status_code} {r.text[:80]} ({sent / MB:.1f} MB sent, no size declared)"
+        try:
+            sock.sendall((f"POST {url.path}/api/verify HTTP/1.1\r\nHost: {url.netloc}\r\n"
+                          f"Content-Type: multipart/form-data; boundary={boundary}\r\n"
+                          "Transfer-Encoding: chunked\r\n\r\n").encode() + b"%x\r\n" % len(first) + first + b"\r\n")
+            try:
+                while sent < total and not answered(0):
+                    sock.sendall(b"%x\r\n" % len(piece) + piece + b"\r\n")
+                    sent += len(piece)
+            except OSError:
+                pass  # the server has answered and hung up while we were still sending
+            started = time.perf_counter()
+            try:
+                answered(wait)  # the body is not finished, and never will be
+            except OSError:
+                pass
+            waited = time.perf_counter() - started
+        finally:
+            sock.close()
+        status = answer.split(b"\r\n", 1)[0].decode("latin-1") or "no answer"
+        return b" 413 " in answer[:16], (f"{status} after {sent / MB:.1f} MB of a body that never ends "
+                                         f"(waited {waited:.1f}s of {wait:.0f}s for the answer)")
+
+    def broken_pdf(self) -> tuple[bool, str]:
+        """A PDF that opens, and whose page tree then leads nowhere. It used to be a 500."""
+        out = raw_pdf([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[null]/Count 1>>"])
+        seen = []
+        for route in ("/api/verify", "/api/agent"):
+            r = self.upload(route, out)
+            seen.append(f"{route} {r.status_code} {r.text[:50]}")
+        return all(" 422 " in line and "could not be read" in line for line in seen), "; ".join(seen)
+
+    def hostile_spaces(self, spaces: int = 700, limit: float = 5.0) -> tuple[bool, str]:
+        """A label followed by hundreds of spaces and no amount, in a PDF of about 1 KB. The
+        demo agent's patterns once took about n^4 steps on that: 700 spaces held the whole
+        server, health check included, for most of a minute."""
+        text = b"BT /F1 12 Tf 50 700 Td (Total" + b" " * spaces + b") Tj ET"
+        data = raw_pdf([
+            b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>",
+            b"<</Length %d>>\nstream\n" % len(text) + text + b"\nendstream", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"])
+        seen, slowest = [], 0.0
+        for agent in ("accounts_payable", "underwriter"):
+            start = time.perf_counter()
+            r = self.upload("/api/agent", data, "spaces.pdf", agent=agent, guard="false")
+            slowest = max(slowest, time.perf_counter() - start)
+            seen.append(f"{agent} {r.status_code} {r.json().get('action') if r.status_code == 200 else r.text[:60]}")
+        return slowest < limit and all(" 200 " in line for line in seen), f"{'; '.join(seen)}; slowest {slowest:.2f}s (limit {limit:.0f}s)"
+
+    def odd_paths(self) -> tuple[bool, str]:
+        """Paths the file system refuses (a null byte, a name of 300 letters) are not ours to
+        crash on: any answer but a server error will do."""
+        seen = {name: self.http.get(path).status_code for name, path in (("/%00", "/%00"), ("/a%00b", "/a%00b"), ("300 letters", "/" + "a" * 300))}
+        return all(status < 500 for status in seen.values()), ", ".join(f"{k} -> {v}" for k, v in seen.items())
 
     def in_a_row(self, data: bytes, n: int) -> tuple[bool, str]:
         """n uploads of one PDF, one after another; each must be checked. The server must not
@@ -374,7 +374,7 @@ class Smoke:
     # ------------------------------------------------------------------ run
 
     def run(self, burst: bool = False, hostile: bool = False, storm_size: int = 40, row_size: int = 12) -> bool:
-        self.check("GET /api/health is ok and not mock", self.health)
+        self.check("GET /api/health is ok, not mock, and runs layers 1 and 2", self.health)
         if burst:
             self.check("7 requests at once on a cold server all return 200", self.burst)
         self.check("GET / serves the web app", lambda: self.web("/"))
@@ -400,6 +400,8 @@ class Smoke:
         self.check("POST /api/verify with a non-PDF -> 422",
                    lambda: self.expect_status("/api/verify", b"hello, not a pdf\n" * 100, 422, "notes.txt"))
         self.check("POST /api/agent with 6 pages -> 422", lambda: self.expect_status("/api/agent", make_pdf(6), 422))
+        self.check("a PDF with a broken page tree -> 422 on both upload routes", self.broken_pdf)
+        self.check("GET with a path the file system refuses -> no server error", self.odd_paths)
         self.check("GET /api/benchmark returns the summary JSON", self.benchmark)
         self.check("/api/health answers within 2 s during a 5-page upload",
                    lambda: self.responsive_during_upload(five))
@@ -409,7 +411,9 @@ class Smoke:
                        lambda: self.hostile_page(1_000_000))
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
             self.check("POST /api/verify with five large pages of noise -> 200, a small answer", self.hostile_noise)
-            self.check("POST /api/verify, 8 MB in chunks with no declared size -> 413", self.no_declared_size)
+            self.check("POST /api/agent, a label and 700 spaces -> an answer within 5 s", self.hostile_spaces)
+            self.check("POST /api/verify in chunks, no declared size, never finished -> 413 at the limit",
+                       self.no_declared_size, required=self.local)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""
         if hostile and row_size > 0:
             self.check(f"{row_size} uploads of a 5 MB noisy scan, one after another: each 200",

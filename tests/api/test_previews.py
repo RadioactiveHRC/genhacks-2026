@@ -114,8 +114,51 @@ def test_a_picture_jpeg_cannot_shrink_enough_gets_fewer_pixels(client, monkeypat
     page = upload(client, data)[0]
     kind, sent, pix = picture(page)
     assert kind == "jpeg" and len(sent) <= jpeg // 3
-    assert 20 < page["dpi"] < 110 and pix.width < 935  # fewer pixels, but still a page you can look at
+    assert 45 < page["dpi"] < 110 and pix.width < 935  # a third of the bytes: about half the DPI, not a tenth
+    assert abs(pix.width - 612 * page["dpi"] / 72) <= 2 and abs(pix.height - 792 * page["dpi"] / 72) <= 2
+
+
+@pytest.mark.parametrize("limit", [None, 60_000, 2_000, 10])
+def test_a_page_is_drawn_once_however_far_its_preview_must_shrink(monkeypatch, limit):
+    """Each try at fewer pixels used to draw the page again. The page is drawn under the PDF
+    lock, so a page that is slow to draw kept every other upload waiting two or three times
+    as long. Now the first picture is scaled."""
+    drawn: list[float] = []
+    draw = api.render_capped
+    monkeypatch.setattr(api, "render_capped", lambda page, dpi, *a, **k: drawn.append(dpi) or draw(page, dpi, *a, **k))
+    if limit is not None:
+        monkeypatch.setattr(api, "MAX_PREVIEW_BYTES", limit)
+    page = api._render_pages(build_noise_pages(1, harsh=True))[0]
+    kind, sent, pix = picture(page)
+    assert kind == "jpeg" and page["dpi"] < api.RENDER_DPI  # it did have to shrink
+    assert len(sent) <= api.MAX_PREVIEW_BYTES or pix.width * pix.height <= 4
+    assert drawn == [api.RENDER_DPI]
+
+
+def test_a_preview_that_shrank_still_shows_the_page_the_right_way_up(monkeypatch):
+    """The smaller picture is the first one scaled, so check that it is still the whole page:
+    a black band across the top quarter and one down the left quarter, light grain elsewhere."""
+    with pymupdf.open(stream=build_picture_pages(), filetype="pdf") as doc:
+        page = doc[0]
+        page.draw_rect(pymupdf.Rect(0, 0, 612, 792 / 4), color=None, fill=(0, 0, 0))
+        page.draw_rect(pymupdf.Rect(0, 0, 612 / 4, 792), color=None, fill=(0, 0, 0))
+        data = doc.tobytes()
+    _, jpeg = first_page_as(data)
+    monkeypatch.setattr(api, "MAX_PREVIEW_BYTES", jpeg // 4)
+    page = api._render_pages(data)[0]
+    kind, sent, pix = picture(page)
+    assert kind == "jpeg" and len(sent) <= jpeg // 4 and page["dpi"] < 80
     assert abs(pix.width - 612 * page["dpi"] / 72) <= 2
+    assert abs(pix.height - 792 * page["dpi"] / 72) <= 2  # both sides by the same amount
+
+    def brightness(x0: float, y0: float, x1: float, y1: float) -> float:
+        box = pymupdf.IRect(int(x0 * pix.width), int(y0 * pix.height), int(x1 * pix.width), int(y1 * pix.height))
+        part = pymupdf.Pixmap(pix, pix.width, pix.height, box)  # same size, so this only cuts the box out
+        return sum(part.samples) / len(part.samples)
+
+    assert brightness(0.3, 0.02, 0.98, 0.22) < 25    # the band across the top
+    assert brightness(0.02, 0.3, 0.22, 0.98) < 25    # the band down the left
+    assert 180 < brightness(0.3, 0.3, 0.98, 0.98) < 235  # the grain: light gray
 
 
 def test_a_limit_no_picture_can_meet_still_ends(monkeypatch):
