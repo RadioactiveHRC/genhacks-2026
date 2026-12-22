@@ -15,8 +15,9 @@ happens when several judges open the demo right after a deploy.
 
 --hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
 a page 1,000,000 points square, a 600 pt amount, five large pages of noise (their previews
-came back as 160 MB of JSON), an upload in chunks that declares no size and never ends (the
-server must answer 413 at its limit; behind a proxy that holds an upload back until it is
+came back as 160 MB of JSON), a label followed by 700 spaces (it once froze the server for
+most of a minute), an upload in chunks that declares no size and never ends (the server
+must answer 413 at its limit; behind a proxy that holds an upload back until it is
 complete this cannot pass, so it only counts against a local server), 12 uploads of a 5 MB
 noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to the
 5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep up
@@ -137,6 +138,17 @@ def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:
     return head.removeprefix("data:image/").removesuffix(";base64"), len(data), pix.width, pix.height
 
 
+def raw_pdf(objects: list[bytes]) -> bytes:
+    """A PDF written out by hand from its numbered objects (the first is the catalog)."""
+    out, at = b"%PDF-1.7\n", []
+    for number, body in enumerate(objects, 1):
+        at.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    table = b"".join(b"%010d 00000 n \n" % a for a in at)
+    return out + b"xref\n0 %d\n0000000000 65535 f \n" % (len(at) + 1) + table + (
+        b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(at) + 1, len(out)))
+
+
 class Smoke:
     def __init__(self, base: str, timeout: float) -> None:
         self.base = base.rstrip("/")
@@ -167,7 +179,9 @@ class Smoke:
     def health(self) -> tuple[bool, str]:
         r = self.http.get("/api/health")
         body = r.json()
-        return r.status_code == 200 and body.get("ok") is True and body.get("mock") is False, f"{r.status_code} {body}"
+        real = body.get("ok") is True and body.get("mock") is False
+        ocr = {"layer1", "layer2"} <= set(body.get("layers") or [])  # a site with OCR switched off is not the product
+        return r.status_code == 200 and real and ocr, f"{r.status_code} {body}"
 
     def web(self, path: str) -> tuple[bool, str]:
         r = self.http.get(path)
@@ -313,18 +327,29 @@ class Smoke:
 
     def broken_pdf(self) -> tuple[bool, str]:
         """A PDF that opens, and whose page tree then leads nowhere. It used to be a 500."""
-        objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[null]/Count 1>>"]
-        out, at = b"%PDF-1.7\n", []
-        for number, body in enumerate(objects, 1):
-            at.append(len(out))
-            out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
-        table = b"".join(b"%010d 00000 n \n" % a for a in at)
-        out += b"xref\n0 3\n0000000000 65535 f \n" + table + b"trailer\n<</Size 3/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(out)
+        out = raw_pdf([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[null]/Count 1>>"])
         seen = []
         for route in ("/api/verify", "/api/agent"):
             r = self.upload(route, out)
             seen.append(f"{route} {r.status_code} {r.text[:50]}")
         return all(" 422 " in line and "could not be read" in line for line in seen), "; ".join(seen)
+
+    def hostile_spaces(self, spaces: int = 700, limit: float = 5.0) -> tuple[bool, str]:
+        """A label followed by hundreds of spaces and no amount, in a PDF of about 1 KB. The
+        demo agent's patterns once took about n^4 steps on that: 700 spaces held the whole
+        server, health check included, for most of a minute."""
+        text = b"BT /F1 12 Tf 50 700 Td (Total" + b" " * spaces + b") Tj ET"
+        data = raw_pdf([
+            b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>",
+            b"<</Length %d>>\nstream\n" % len(text) + text + b"\nendstream", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"])
+        seen, slowest = [], 0.0
+        for agent in ("accounts_payable", "underwriter"):
+            start = time.perf_counter()
+            r = self.upload("/api/agent", data, "spaces.pdf", agent=agent, guard="false")
+            slowest = max(slowest, time.perf_counter() - start)
+            seen.append(f"{agent} {r.status_code} {r.json().get('action') if r.status_code == 200 else r.text[:60]}")
+        return slowest < limit and all(" 200 " in line for line in seen), f"{'; '.join(seen)}; slowest {slowest:.2f}s (limit {limit:.0f}s)"
 
     def odd_paths(self) -> tuple[bool, str]:
         """Paths the file system refuses (a null byte, a name of 300 letters) are not ours to
@@ -430,7 +455,7 @@ class Smoke:
     # ------------------------------------------------------------------ run
 
     def run(self, burst: bool = False, hostile: bool = False, storm_size: int = 40, row_size: int = 12) -> bool:
-        self.check("GET /api/health is ok and not mock", self.health)
+        self.check("GET /api/health is ok, not mock, and runs layers 1 and 2", self.health)
         if burst:
             self.check("7 requests at once on a cold server all return 200", self.burst)
         self.check("GET / serves the web app", lambda: self.web("/"))
@@ -467,6 +492,7 @@ class Smoke:
                        lambda: self.hostile_page(1_000_000))
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
             self.check("POST /api/verify with five large pages of noise -> 200, a small answer", self.hostile_noise)
+            self.check("POST /api/agent, a label and 700 spaces -> an answer within 5 s", self.hostile_spaces)
             self.check("POST /api/verify in chunks, no declared size, never finished -> 413 at the limit",
                        self.no_declared_size, required=self.local)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""
