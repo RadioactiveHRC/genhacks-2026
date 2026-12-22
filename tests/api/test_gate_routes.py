@@ -6,8 +6,8 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.routing import Route
 
-from tests.api.test_api import _FILE_PART, _FORM, _as_a_server_would
-from twoface import api
+from tests.api.test_gate import _FILE_PART, _FORM, _as_a_server_would
+from twoface import api, gate
 
 BUILT_IN_PAGES = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
@@ -25,7 +25,7 @@ def _scope(method: str, path: str, root_path: str = "", **more) -> dict:
 
 
 def _counted(method: str, path: str, root_path: str = "", **more) -> bool:
-    return api._takes_a_body(_scope(method, path, root_path, **more))
+    return gate._takes_a_body(_scope(method, path, root_path, **more), api.app.router.routes)
 
 
 def test_the_gate_counts_what_the_router_gives_to_an_upload_route():
@@ -48,7 +48,7 @@ def test_the_gate_goes_by_the_path_the_router_uses_not_by_the_bytes_on_the_wire(
 def test_asking_the_gate_changes_nothing_about_the_request():
     scope = _scope("POST", "/api/verify", raw_path=b"/api/verify", headers=[])
     before = dict(scope)
-    assert api._takes_a_body(scope) and scope == before
+    assert gate._takes_a_body(scope, api.app.router.routes) and scope == before
 
 
 def test_the_built_in_pages_still_open():
@@ -69,7 +69,7 @@ def test_an_upload_route_is_counted_whatever_the_body_claims_to_be(monkeypatch, 
     monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
     headers = {"transfer-encoding": "chunked", **({"content-type": content_type} if content_type else {})}
     status, _, answer, taken = _as_a_server_would("POST", "/api/verify", headers, [body])
-    assert (status, answer, taken) == (503, {"detail": api.BUSY_MESSAGE}, [])
+    assert (status, answer, taken) == (503, {"detail": gate.BUSY_MESSAGE}, [])
 
 
 def test_an_upload_is_counted_when_the_app_runs_under_a_path_prefix(monkeypatch):
@@ -80,12 +80,12 @@ def test_an_upload_is_counted_when_the_app_runs_under_a_path_prefix(monkeypatch)
     megabyte = b"0" * (1024 * 1024)
     status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"},
                                                 [_FILE_PART] + [megabyte] * 40, root_path="/x")
-    assert (status, body) == (413, {"detail": api.TOO_LARGE_MESSAGE})
-    assert sum(taken) <= api.MAX_BODY_BYTES + len(megabyte)  # cut off at the cap, not read to the end
+    assert (status, body) == (413, {"detail": gate.TOO_LARGE_MESSAGE})
+    assert sum(taken) <= gate.MAX_BODY_BYTES + len(megabyte)  # cut off at the cap, not read to the end
     monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
     status, headers, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"},
                                                       [megabyte], root_path="/x")
-    assert (status, headers.get("retry-after"), taken) == (503, str(api.RETRY_AFTER_SECONDS), [])
+    assert (status, headers.get("retry-after"), taken) == (503, str(gate.RETRY_AFTER_SECONDS), [])
 
 
 def _takes_a_file(name: str, file: UploadFile = File(...)) -> dict:
@@ -110,7 +110,7 @@ def test_a_new_route_that_takes_a_body_is_counted_without_being_listed(monkeypat
     monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
     status, _, body, taken = _as_a_server_would(method, "/api/extra/abc", {**_FORM, "transfer-encoding": "chunked"},
                                                 [b"0" * 1024] * 5)
-    assert (status, body, taken) == (503, {"detail": api.BUSY_MESSAGE}, [])
+    assert (status, body, taken) == (503, {"detail": gate.BUSY_MESSAGE}, [])
     routes[:] = [r for r in routes if getattr(r, "path", "") != "/api/extra/{name}"]
     assert not _counted(method, "/api/extra/abc")
 
@@ -142,8 +142,8 @@ def test_routes_the_gate_cannot_see_into_are_counted(monkeypatch, routes):
         assert _counted("POST", path), path
         status, _, body, taken = _as_a_server_would("POST", path, {**_FORM, "transfer-encoding": "chunked"},
                                                     [_FILE_PART] + [megabyte] * 40)
-        assert (status, body) == (413, {"detail": api.TOO_LARGE_MESSAGE}), path
-        assert sum(taken) <= api.MAX_BODY_BYTES + len(megabyte), path
+        assert (status, body) == (413, {"detail": gate.TOO_LARGE_MESSAGE}), path
+        assert sum(taken) <= gate.MAX_BODY_BYTES + len(megabyte), path
     assert not _counted("POST", "/api/health")  # the app's own routes are judged as before
 
 
