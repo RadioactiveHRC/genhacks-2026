@@ -23,9 +23,9 @@ noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padd
 to 256 MB of pages it had already decoded, and was killed.
 A storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and
 /api/health keeps answering. Only use it on a build with the pixel caps and the store
-clean-up (twoface/render.py), the preview limit and the upload gate (twoface/api.py); an
-older build goes down. It uploads about 450 MB in all, so on a shared live site pass a smaller --row-size
-and --storm-size (0 skips that part).
+clean-up (twoface/render.py), the preview limit (twoface/api.py) and the upload gate
+(twoface/gate.py); an older build goes down. It uploads about 450 MB in all, so on a shared
+live site pass a smaller --row-size and --storm-size (0 skips that part).
 
 Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a required check failed.
 """
