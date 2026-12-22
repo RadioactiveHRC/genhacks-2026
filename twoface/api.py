@@ -29,6 +29,7 @@ from agents.base import AP_AGENT, UNDERWRITER
 from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
 from twoface import __version__, verify_pdf
+from twoface.engine import layers_in_use
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
 from twoface.gate import MAX_BYTES, MAX_UPLOADS_IN_FLIGHT, TOO_LARGE_MESSAGE, UploadGate, UploadQueue
 from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache, is_mupdf_error
@@ -55,6 +56,9 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PDF lock; left to the first /api/health, it had to wait behind whatever PDF was being
     # checked (7.8 s behind one slow upload on a fresh container).
     if not _forced_mock():
+        # A TWOFACE_LAYERS we do not understand stops the start, with the reason in the log.
+        # Started anyway, the site would look healthy while it quietly skipped a layer.
+        layers_in_use()
         await run_in_threadpool(_probe_engine)
     yield
 
@@ -314,7 +318,10 @@ async def health() -> dict:
     # is busy with PDFs. The engine was probed at startup, so nothing here waits.
     if _engine_ok is None and not _forced_mock():
         await run_in_threadpool(_probe_engine)  # only when the app runs without its lifespan
-    return {"ok": True, "version": __version__, "mock": _mock_mode()}
+    mock = _mock_mode()
+    # "layers" is what an upload is checked with right now, so a deploy with OCR switched off
+    # cannot pass for a healthy one. It only reads the environment: still nothing to wait for.
+    return {"ok": True, "version": __version__, "mock": mock, "layers": [] if mock else layers_in_use()}
 
 
 @app.get("/api/scenarios")
