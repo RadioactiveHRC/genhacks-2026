@@ -22,9 +22,9 @@ All routes are under `/api`. The built web app is served at `/`.
 | `GET /api/scenarios` | `SCENARIOS` list |
 | `GET /api/scenarios/{id}/pdf` | `application/pdf` (so judges can download the file and try it in other tools) |
 | `POST /api/scenarios/{id}/verify` | `VerifyResponse` |
-| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages, not a PDF, or a PDF that cannot be read; **503** if the server is busy; **408** if the upload takes too long to arrive (see below) |
+| `POST /api/verify` (multipart `file`) | `VerifyResponse`. **413** if over 5 MB; **422** if more than 5 pages, not a PDF, or a PDF that cannot be read; **400** if the form itself is broken; **503** if the server is busy; **408** if the upload takes too long to arrive (see below) |
 | `POST /api/scenarios/{id}/agent?guard=true\|false` | `AgentRunResponse` |
-| `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **503** and **408** as `POST /api/verify` |
+| `POST /api/agent?agent=accounts_payable\|underwriter&guard=...` (multipart `file`) | `AgentRunResponse`. The same **413**, **422**, **400**, **503** and **408** as `POST /api/verify`, and **422** for an unknown `agent` or a `guard` that is not true or false |
 | `GET /api/benchmark` | contents of `eval/results/summary.json`, or 404 if it doesn't exist yet |
 
 **Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. An upload is a request to a route that takes a file: today a `POST` to `/api/verify` or `/api/agent`. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
@@ -33,13 +33,15 @@ All routes are under `/api`. The built web app is served at `/`.
 {"detail": "TwoFace is busy checking other PDFs. Try again in a few seconds."}
 ```
 
-Send the same upload again after a few seconds. No other route is counted or turned away: the scenario routes and `GET /api/health` keep answering while the queue is full.
+Send the same upload again after a few seconds. No other route is counted or turned away: the scenario routes and `GET /api/health` are answered while the queue is full. One wait remains. The first time a sample document is opened after a start, the server checks it like any PDF, so that request waits for the upload being checked. Its answer is then kept, and later requests for it do not wait.
+
+**Refused (422, 400).** `detail` is a sentence to show the user when the file is the problem: more than 5 pages, no pages, not a PDF, password protected, or `That PDF could not be read.` for a file that opens and then defeats one of the two PDF readers. An unknown `agent` also gets a sentence. A request that is put together wrongly gets FastAPI's own answer, where `detail` is a list: **422** when the form has no `file` field or `guard` is not true or false, for example `{"detail": [{"type": "missing", "loc": ["body", "file"], "msg": "Field required", "input": null}]}`. A body that is not a readable multipart form gets **400** with `{"detail": "Invalid multipart data."}` or `{"detail": "Missing boundary in multipart."}`.
 
 **Too large (413).** A form is a little bigger than the file inside it, so the limit on the whole request is 5 MB plus 256 KB. An upload that declares more than that is refused the same way, before its file is read. Whatever an upload declares, the server counts what arrives and cuts the body off as soon as it passes that size. A file that is only just over 5 MB fits inside the request limit: it is received and then refused. All three get the same **413** and body.
 
 **Too slow (408).** An upload has 120 seconds to arrive and may not go quiet for more than 20 seconds. After that it gets **408** with `{"detail": "The upload took too long to arrive. Try again."}`, so a connection that died half-way cannot hold a place in the queue.
 
-A known limit: an upload holds its place while it arrives, while it waits and while it is checked. Three slow uploads can therefore keep the queue full, each for up to 120 seconds of arriving, and someone who sends again each time can keep it full for as long as they like. Other uploads get 503 meanwhile. The scenario routes and `GET /api/health` are not affected.
+A known limit: an upload holds its place while it arrives, while it waits and while it is checked. Three slow uploads can therefore keep the queue full, each for up to 120 seconds of arriving, and someone who sends again each time can keep it full for as long as they like. Other uploads get 503 meanwhile. `GET /api/health` and the sample documents are still answered (a sample document's first opening waits for the upload being checked, as above).
 
 **Page previews.** `pages[i].image` is a data URL to use as an image source, and `width` and `height` are the page's size in points. Place an overlay in page points (as a share of `width` and `height`), not in pixels, because the picture is not always 110 DPI:
 

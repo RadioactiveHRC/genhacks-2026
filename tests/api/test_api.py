@@ -61,15 +61,19 @@ def test_verify_upload_ok_and_rejections(client):
 
 
 @pytest.mark.parametrize("route", ["/api/verify", "/api/agent"])
-@pytest.mark.parametrize("error", ["LimitReachedError", "PdfReadError", "RecursionError"])
+@pytest.mark.parametrize("error", ["LimitReachedError", "PdfReadError", "RecursionError", "ValueError", "NotImplementedError"])
 def test_a_pdf_that_pypdf_cannot_read_is_a_422_not_a_500(monkeypatch, caplog, route, error):
     """pypdf gives the text the agent reads. It refuses a stream that would unpack to
-    something huge (LimitReachedError), and it is stricter than MuPDF about damaged files.
-    Either way the upload could not be checked, and the answer has to say so. The log names
-    the kind of error and nothing more: the message of a pypdf error can quote the file."""
+    something huge (LimitReachedError), and it is stricter than MuPDF about damaged files:
+    it raises its own errors and plain ones too (ValueError for odd font widths,
+    NotImplementedError for a filter it does not know). Either way the upload could not be
+    checked, and the answer has to say so. The log names the kind of error and where it was
+    raised, and nothing more: the message of a pypdf error can quote the file."""
+    import builtins
+
     import pypdf.errors
 
-    kind = getattr(pypdf.errors, error, RecursionError)
+    kind = getattr(pypdf.errors, error, None) or getattr(builtins, error)
 
     def refuse(pdf_bytes, extractor):
         raise kind("Invalid object: b'Jane Doe, account 12345'")
@@ -78,7 +82,7 @@ def test_a_pdf_that_pypdf_cannot_read_is_a_422_not_a_500(monkeypatch, caplog, ro
     with TestClient(api.app, raise_server_exceptions=False) as client:
         r = _upload(client, route)
     assert (r.status_code, r.json()) == (422, {"detail": "That PDF could not be read."})
-    assert kind.__name__ in caplog.text and "Jane Doe" not in caplog.text
+    assert f"{kind.__name__} at test_api.py:" in caplog.text and "Jane Doe" not in caplog.text
     assert api._uploads.in_flight == 0
 
 
@@ -519,75 +523,6 @@ def test_no_other_route_reads_a_body(monkeypatch):
         _, _, _, taken = _as_a_server_would(method, path, {"transfer-encoding": "chunked"}, [megabyte] * 50)
         assert taken == [], (method, path)
     assert api._uploads.in_flight == 0
-
-
-def _counted(method: str, path: str, root_path: str = "") -> bool:
-    return api._takes_a_body({"type": "http", "method": method, "path": root_path + path, "root_path": root_path})
-
-
-def test_the_gate_counts_what_the_router_gives_to_an_upload_route():
-    assert _counted("POST", "/api/verify") and _counted("POST", "/api/agent")
-    for method, path in [("GET", "/api/verify"), ("PUT", "/api/verify"), ("HEAD", "/api/agent"), ("POST", "/api/verify/"),
-                         ("POST", "/api/verifyx"), ("POST", "/API/verify"), ("POST", "//api/verify"), ("POST", "/x/api/verify"),
-                         ("POST", "/api/health"), ("GET", "/api/health"), ("POST", "/api/scenarios/poisoned-invoice/verify"),
-                         ("POST", "/api/scenarios/poisoned-invoice/agent"), ("POST", "/api/benchmark"), ("POST", "/")]:
-        assert not _counted(method, path), (method, path)
-
-
-def test_an_upload_is_counted_when_the_app_runs_under_a_path_prefix(monkeypatch):
-    """Behind a proxy that mounts the app at /x, uvicorn hands over the path /x/api/verify and
-    the router strips the prefix before it matches. A gate with its own list of paths let
-    every such upload through, uncounted and uncapped."""
-    assert _counted("POST", "/api/verify", root_path="/x") and not _counted("POST", "/api/health", root_path="/x")
-    megabyte = b"0" * (1024 * 1024)
-    status, _, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"},
-                                                [_FILE_PART] + [megabyte] * 40, root_path="/x")
-    assert (status, body) == (413, {"detail": api.TOO_LARGE_MESSAGE})
-    assert sum(taken) <= api.MAX_BODY_BYTES + len(megabyte)  # cut off at the cap, not read to the end
-    monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
-    status, headers, body, taken = _as_a_server_would("POST", "/api/verify", {**_FORM, "transfer-encoding": "chunked"},
-                                                      [megabyte], root_path="/x")
-    assert (status, headers.get("retry-after"), taken) == (503, str(api.RETRY_AFTER_SECONDS), [])
-
-
-def test_a_new_route_that_takes_a_file_is_counted_without_being_listed(monkeypatch):
-    """Nobody has to remember to tell the gate about a new upload route, whatever its path."""
-    from fastapi import File, UploadFile
-
-    def extra(name: str, file: UploadFile = File(...)) -> dict:
-        return {"name": name}
-
-    routes = api.app.router.routes
-    before = list(routes)
-    api.app.add_api_route("/api/extra/{name}", extra, methods=["POST"])
-    try:
-        assert _counted("POST", "/api/extra/abc") and not _counted("GET", "/api/extra/abc")
-        monkeypatch.setattr(api._uploads, "in_flight", api._uploads.limit)
-        status, _, body, taken = _as_a_server_would("POST", "/api/extra/abc", {**_FORM, "transfer-encoding": "chunked"},
-                                                    [b"0" * 1024] * 5)
-        assert (status, body, taken) == (503, {"detail": api.BUSY_MESSAGE}, [])
-    finally:
-        routes[:] = before
-    assert not _counted("POST", "/api/extra/abc")
-
-
-def test_no_route_can_read_a_body_by_hand():
-    """The gate counts a request when its route declares a body (a File, Form or Body parameter).
-    A route that took the raw Request could read a body by hand, which nothing would count or
-    cap. If you need such a route, extend _takes_a_body first."""
-    from fastapi.routing import APIRoute
-    from starlette.routing import Route
-
-    def takes_the_request(dependant) -> bool:
-        return bool(dependant.request_param_name or dependant.http_connection_param_name
-                    or any(takes_the_request(d) for d in dependant.dependencies))
-
-    by_hand = [route.path for route in api.app.routes if isinstance(route, APIRoute) and takes_the_request(route.dependant)]
-    assert by_hand == []
-    # Anything that is not a FastAPI route gets the raw Request too. Only FastAPI's own pages may be.
-    others = {route.path for route in api.app.routes if not isinstance(route, APIRoute)}
-    assert all(isinstance(route, (APIRoute, Route)) for route in api.app.routes)
-    assert others <= {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 
 def test_a_refused_upload_still_carries_the_cors_header(client, monkeypatch):

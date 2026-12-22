@@ -21,7 +21,7 @@ from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import read_candidate, reread
 from .reconcile import reconcile_field
-from .render import free_pdf_cache
+from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
@@ -174,6 +174,10 @@ def verify_pdf(
             safe_values=safe, layers_used=used,
             timings_ms={k: round(v, 1) for k, v in timings.items()}, peak_rss_mb=_peak_rss_mb(),
         )
+    except Exception as exc:
+        if is_mupdf_error(exc):  # the file opened, but MuPDF could not get through its pages
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
     finally:
         doc.close()
         free_pdf_cache()  # closing the document does not empty MuPDF's store
