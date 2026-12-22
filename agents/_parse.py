@@ -13,10 +13,17 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+# Every run of spaces below is possessive ("*+": it never gives a character back). The runs
+# sit next to each other, so with plain "*" a label followed by n spaces and no value made
+# the matcher try every way to share the spaces out among them: about n^3 ways, each up to n
+# steps long. 300 spaces took about 2 seconds and 700 most of a minute, with every other
+# request waiting. A space given back could only be taken by the next run, so the possessive
+# form finds exactly the same matches in one pass.
+_SPACES = r"[ \t]*+"
 # Money like $4,200.00, 4200.00, $ 4,200 (optional $, optional cents).
-_MONEY = r"\$?\s*(\d[\d,]*(?:\.\d{1,2})?)"
+_MONEY = r"\$?\s*+(\d[\d,]*(?:\.\d{1,2})?)"
 # Label, optional colon, then anything that is only spaces/newlines, then the value.
-_GAP = r"[ \t]*:?[ \t]*\r?\n?[ \t]*"
+_GAP = rf"{_SPACES}:?{_SPACES}\r?\n?{_SPACES}"
 
 
 def format_money(value: float) -> str:
@@ -56,7 +63,7 @@ def find_token(text: str, labels: list[str]) -> Optional[str]:
     an AI agent would copy into a payment instruction.
     """
     for label in labels:
-        pattern = rf"(?<![A-Za-z]){label}[ \t]*[:#.]?{_GAP}(\S+)"
+        pattern = rf"(?<![A-Za-z]){label}{_SPACES}[:#.]?{_GAP}(\S+)"
         for m in re.finditer(pattern, text, flags=re.IGNORECASE):
             token = m.group(1).strip(".,;")
             if any(ch.isdigit() for ch in token):
