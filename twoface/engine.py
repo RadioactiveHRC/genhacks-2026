@@ -1,7 +1,7 @@
 """Entry point of the detector: verify_pdf(source) -> Report.
 
 One page at a time (512 MB budget): tokens -> Layer 1 -> OCR crops -> reconcile,
-then the page is released before the next one.
+then the page and what MuPDF decoded for it are released before the next one.
 
 Env TWOFACE_LAYERS: "1" = structural only, "1,2" = + OCR, "1,2,3" (default) = + vision.
 """
@@ -21,6 +21,7 @@ from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import read_candidate, reread
 from .reconcile import reconcile_field
+from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
@@ -160,6 +161,7 @@ def verify_pdf(
                     fd.bbox = _to_display(page, fd.bbox)
             fields.extend(page_fields)
             findings.extend(page_findings)
+            free_pdf_cache()  # so a document never holds the decoded pictures of more than one page
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields])):
             f.name = n
@@ -172,5 +174,10 @@ def verify_pdf(
             safe_values=safe, layers_used=used,
             timings_ms={k: round(v, 1) for k, v in timings.items()}, peak_rss_mb=_peak_rss_mb(),
         )
+    except Exception as exc:
+        if is_mupdf_error(exc):  # the file opened, but MuPDF could not get through its pages
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
     finally:
         doc.close()
+        free_pdf_cache()  # closing the document does not empty MuPDF's store
