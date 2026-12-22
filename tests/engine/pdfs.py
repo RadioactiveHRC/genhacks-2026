@@ -23,6 +23,39 @@ H = 792
 FONT = Path(__file__).resolve().parents[2] / "attacks" / "fonts" / "DejaVuSans.ttf"
 X_VALUE = 300
 
+RAW_TEXT = b"BT /F1 12 Tf 50 700 Td (Total Due: $5.00) Tj ET"
+
+
+def raw_pdf(content: bytes = RAW_TEXT, *, page: bytes = b"", pages: bytes = b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            page_type: bytes = b"/Type/Page", font: bytes = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+            extra: dict[int, bytes] | None = None) -> bytes:
+    """A one-page PDF written out by hand, for files no PDF library would agree to write.
+    `page` is added to the page's dictionary; `pages`, `page_type` and `font` replace those
+    objects; `extra` adds objects from number 6 on."""
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>", 2: pages,
+        3: b"<<" + page_type + b"/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R" + page + b">>",
+        4: b"<</Length %d>>\nstream\n" % len(content) + content + b"\nendstream", 5: font, **(extra or {}),
+    }
+    out, at = b"%PDF-1.7\n", {}
+    for number, body in objects.items():
+        at[number] = len(out)
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    table = b"".join(b"%010d 00000 n \n" % at[n] for n in range(1, len(objects) + 1))
+    return out + b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + table + (
+        b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, len(out)))
+
+
+# Files that open, and then make MuPDF give up part-way. Each one used to be an HTTP 500.
+MUPDF_GIVES_UP = {
+    "a page tree with no pages in it": raw_pdf(pages=b"<</Type/Pages/Count 1>>"),
+    "a page tree that points at nothing": raw_pdf(pages=b"<</Type/Pages/Kids[null]/Count 1>>"),
+    "a page that says it is a page tree": raw_pdf(page_type=b"/Type/Page/Type/Pages"),
+    "graphics states nested 5000 deep": raw_pdf(b"q " * 5000 + RAW_TEXT),
+    "arrays nested 400 deep": raw_pdf(RAW_TEXT + b" " + b"[" * 400 + b"]" * 400),
+}
+PAGE_OF_NO_SIZE = raw_pdf(page=b"/UserUnit 0")  # it can be read; only its picture cannot be drawn
+
 
 def text_image(text: str, size: float = 12.0, dpi: int = 400) -> tuple[ImageReader, float, float]:
     """Render text to a picture (as a scanner would) -> (image, width_pt, height_pt)."""

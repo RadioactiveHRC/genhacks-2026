@@ -15,6 +15,7 @@ import logging
 import os
 import threading
 import time
+import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
@@ -25,7 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.datastructures import Headers
-from starlette.routing import Match
+from starlette.routing import Match, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agents import guarded
@@ -34,10 +35,12 @@ from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
 from twoface import __version__, verify_pdf
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
-from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache
+from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache, is_mupdf_error
 from twoface.schema import Report, Verdict
 
 log = logging.getLogger(__name__)
+# pypdf's warnings quote names from the file it reads, and uploads are other people's documents.
+logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "fixtures" / "reports"
@@ -114,7 +117,7 @@ class _UploadGate:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not _takes_a_body(scope):
-            await self.app(scope, receive, send)  # no other route reads a body: nothing to hold or to count
+            await self.app(scope, receive, send)  # no other route keeps a body: nothing to hold or to count
             return
         # A declared size is only a shortcut to an early answer. _capped counts what really arrives.
         declared = Headers(scope=scope).get("content-length", "").lstrip("0")
@@ -153,14 +156,18 @@ def _takes_a_body(scope: Scope) -> bool:
     once: under a path prefix (uvicorn --root-path) the router strips the prefix and the list
     did not. So this runs the router's own matching. The first route that matches in full
     gets the request, and FastAPI reads a body only for a route that declares one (a File,
-    Form or Body parameter). A new upload route is therefore counted without being listed
-    anywhere. The one thing this cannot see is a route that reads the raw Request by hand;
-    tests/api fails if a route takes one.
+    Form or Body parameter). A new upload route added to the app is therefore counted
+    without being listed anywhere.
+
+    Two things cannot be seen from here. A mounted app or an included router keeps its routes
+    to itself, so every request it takes is counted, body or not: too careful, never too
+    lax. And a route that reads the raw Request by hand, or through a route class of its
+    own, declares no body at all. tests/api fails if either kind is added.
     """
     for route in app.router.routes:
         match, _ = route.matches(scope)
         if match is Match.FULL:
-            return getattr(route, "body_field", None) is not None
+            return not isinstance(route, Route) or getattr(route, "body_field", None) is not None
     return False
 
 
@@ -327,6 +334,10 @@ def _render_pages(pdf_bytes: bytes) -> list[dict]:
                 })
                 pix = None  # free the pixmap before the next page
                 free_pdf_cache()  # and the pictures MuPDF decoded for this one
+    except Exception as exc:
+        if is_mupdf_error(exc):  # a page MuPDF cannot draw, such as one of no size
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
     finally:
         free_pdf_cache()  # also when a page fails: MuPDF keeps them after the document is closed
     return pages
@@ -387,8 +398,13 @@ def _build_response(report: Report, pdf_bytes: bytes, agent_text: list[str], moc
 
 def _unanalyzed_report(filename: str, pdf_bytes: bytes) -> Report:
     """Mock-mode report for an upload: honest 'we did not analyze this'."""
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        pages = [{"index": i, "width": p.rect.width, "height": p.rect.height} for i, p in enumerate(doc)]
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            pages = [{"index": i, "width": p.rect.width, "height": p.rect.height} for i, p in enumerate(doc)]
+    except Exception as exc:
+        if is_mupdf_error(exc):
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
     return Report.model_validate({
         "filename": filename, "verdict": Verdict.REVIEW.value, "risk": 0,
         "summary": "Mock mode: the detection engine is not connected, so this upload was not analyzed.",
@@ -401,11 +417,16 @@ def _verify_bytes(pdf_bytes: bytes, filename: str) -> tuple[Report, list[str], b
     _check_pdf(pdf_bytes)
     try:
         text = extract_text(pdf_bytes, "pypdf")
+    except ImportError:
+        raise  # pypdf itself is missing or broken: that is our fault, not the file's
     except Exception as exc:  # noqa: BLE001 - pypdf cannot read it, or refuses to unpack something huge
         # The agent's reader is the one that failed, so there is nothing to compare. A 422 says
-        # so; left alone, the error became a 500. The log gets the kind of error only: its
-        # message can quote the file.
-        log.warning("the text reader could not read an upload: %s", type(exc).__name__)
+        # so; left alone, the error became a 500. pypdf raises many kinds of error on a damaged
+        # file (ValueError and NotImplementedError among them), so none is singled out. The log
+        # gets the kind of error and where it was raised, never its message: that can quote the file.
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        log.warning("the text reader could not read an upload: %s at %s:%s",
+                    type(exc).__name__, Path(where.filename).name, where.lineno)
         raise NotAPDF("That PDF could not be read.") from exc
     if not _forced_mock():
         try:
@@ -529,14 +550,23 @@ def benchmark() -> Response:
 
 # --------------------------------------------------------------------------- web app (SPA)
 
+def _web_file(path: str) -> Path:
+    """The file of the built web app to send for `path`: that file if web/dist has it, else
+    index.html (the web app does its own routing)."""
+    try:
+        candidate = (WEB_DIST / path).resolve()
+        # Only serve real files that live inside web/dist (blocks ../ tricks).
+        if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+            return candidate
+    except (OSError, ValueError):  # a name too long for the file system, or with a null byte in it
+        pass
+    return WEB_DIST / "index.html"
+
+
 if WEB_DIST.is_dir():
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
         if path.startswith("api/"):
             raise HTTPException(404, "not found")
-        candidate = (WEB_DIST / path).resolve()
-        # Only serve real files that live inside web/dist (blocks ../ tricks).
-        if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
-            return FileResponse(candidate)
-        return FileResponse(WEB_DIST / "index.html")
+        return FileResponse(_web_file(path))

@@ -7,7 +7,7 @@ import pytest
 from reportlab.pdfgen import canvas
 
 import pdfs
-from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, verify_pdf
+from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, render, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
 from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi, render_page_png
 from twoface.schema import FieldStatus, Report, Verdict
@@ -211,6 +211,28 @@ def test_render_page_png_leaves_nothing_in_mupdfs_store():
     pymupdf.TOOLS.store_shrink(100)
     assert render_page_png(pdfs.build_picture_pages(), 0).startswith(b"\x89PNG")
     assert pdfs.mupdf_store_bytes() == 0
+
+
+@pytest.mark.parametrize("what", pdfs.MUPDF_GIVES_UP)
+def test_a_pdf_mupdf_gives_up_on_is_reported_as_unreadable(what):
+    """These files open and then fail inside MuPDF. Callers get the error they can show
+    someone, not MuPDF's own, and the store is left empty."""
+    with pytest.raises(NotAPDF, match="could not be read") as raised:
+        verify_pdf(pdfs.MUPDF_GIVES_UP[what])
+    assert render.is_mupdf_error(raised.value.__cause__)
+    assert pdfs.mupdf_store_bytes() == 0
+    assert verify_pdf(pdfs.raw_pdf()).verdict == Verdict.PASS  # the same file with nothing wrong in it
+
+
+@pytest.mark.parametrize("bug", [KeyError("kind"), RuntimeError("a bug of ours"), RuntimeError("barcode=5: not MuPDF's")])
+def test_a_bug_in_the_engine_is_not_reported_as_a_bad_pdf(monkeypatch, bug):
+    def broken(page):
+        raise bug
+
+    monkeypatch.setattr(engine, "build_tokens", broken)
+    with pytest.raises(type(bug)) as raised:
+        verify_pdf(pdfs.build(pdfs.clean))
+    assert raised.value is bug and not render.is_mupdf_error(bug)
 
 
 def test_not_a_pdf(tmp_path):

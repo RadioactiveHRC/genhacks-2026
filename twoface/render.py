@@ -25,6 +25,13 @@ def capped_dpi(rect: pymupdf.Rect, dpi: float, max_pixels: int) -> int:
     return max(1, int(dpi * (max_pixels / pixels) ** 0.5))
 
 
+def is_mupdf_error(exc: BaseException) -> bool:
+    """Did MuPDF itself give up on the document (a damaged page tree, nesting too deep, a
+    page of no size)? PyMuPDF raises these as FzError..., or as RuntimeError("code=N: ...").
+    They are the file's fault. Any other error is ours and must stay an error."""
+    return isinstance(exc, pymupdf.mupdf.FzErrorBase) or (isinstance(exc, RuntimeError) and str(exc).startswith("code="))
+
+
 def free_pdf_cache() -> None:
     """Empty MuPDF's store: its cache of decoded pictures, fonts and other page resources.
 
@@ -37,7 +44,8 @@ def free_pdf_cache() -> None:
     The price: a font or logo that several pages share is loaded again for each page. That
     is a few milliseconds a page for an ordinary font, and it reached 0.3 s over five pages
     that shared one large font. (The one thing documents share is the colour conversion
-    MuPDF sets up for a pair of colour profiles; building it again costs 1 to 2 ms a document.)
+    MuPDF sets up for a pair of colour profiles; building it again costs about 2 ms a page
+    for gray text and about 12 ms a page that uses CMYK.)
 
     Call it while no other thread is using PyMuPDF (the API holds its PDF lock).
     """
