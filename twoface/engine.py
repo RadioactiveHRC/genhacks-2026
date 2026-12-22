@@ -19,7 +19,7 @@ from . import layer3_vision
 from .errors import NotAPDF, PDFTooLarge, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
-from .layer2_numeric_ocr import read_candidate, reread
+from .layer2_numeric_ocr import OcrBudget, not_checked, read_candidate, reread
 from .reconcile import reconcile_field
 from .render import free_pdf_cache
 from .schema import FieldResult, Finding, PageInfo, Report
@@ -122,6 +122,8 @@ def verify_pdf(
 
         vision: Optional[Callable[[bytes, str], Optional[str]]] = timed_vision if vision_on else None
 
+        budget = OcrBudget()  # what this document may spend on OCR, over all its pages
+        unchecked = 0
         pages: list[PageInfo] = []
         fields: list[FieldResult] = []
         findings: list[Finding] = []
@@ -146,9 +148,13 @@ def verify_pdf(
                 ocr = None
                 if run_ocr:
                     t = time.perf_counter()
-                    ocr = read_candidate(page, cand)
-                    if ocr.value is None or _disagrees(cand, ocr):
-                        ocr = reread(page, cand, ocr)  # try harder before accusing anyone
+                    if budget.spent:
+                        ocr = not_checked()  # no crop is even drawn for it
+                    else:
+                        ocr = read_candidate(page, cand, budget)
+                        if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
+                            ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
+                    unchecked += ocr.skipped
                     timings["layer2"] += (time.perf_counter() - t) * 1000
                 over_image = _over_image(cand.token.bbox, images)
                 page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
@@ -165,7 +171,7 @@ def verify_pdf(
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields])):
             f.name = n
-        verdict, risk, summary, safe = decide(fields, findings)
+        verdict, risk, summary, safe = decide(fields, findings, unchecked)
         used = ["layer1"] + (["layer2"] if run_ocr else []) + (["layer3"] if vision_on else [])
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(

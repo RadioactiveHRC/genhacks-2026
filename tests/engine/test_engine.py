@@ -180,8 +180,8 @@ def test_a_checked_document_leaves_nothing_in_mupdfs_store(monkeypatch):
         at_page_start.append(pdfs.mupdf_store_bytes())
         return real_tokens(page)
 
-    def read(page, cand):
-        out = real_read(page, cand)
+    def read(page, cand, budget):
+        out = real_read(page, cand, budget)
         after_ocr.append(pdfs.mupdf_store_bytes())
         return out
 
@@ -196,8 +196,8 @@ def test_a_checked_document_leaves_nothing_in_mupdfs_store(monkeypatch):
 
 
 def test_a_failed_check_leaves_nothing_in_mupdfs_store(monkeypatch):
-    def fail_after_reading(page, cand):
-        layer2.read_candidate(page, cand)
+    def fail_after_reading(page, cand, budget):
+        layer2.read_candidate(page, cand, budget)
         raise RuntimeError("the check broke after a page was drawn")
 
     monkeypatch.setattr(engine, "read_candidate", fail_after_reading)

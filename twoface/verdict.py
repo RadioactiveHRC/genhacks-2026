@@ -5,6 +5,9 @@ Policy:
 - REVIEW if a decision-critical field (total, balance, net pay, account or
   routing number...) could not be confirmed. An agent acts on these numbers, so
   a human should glance first.
+- REVIEW if any field was not checked at all, because the document needs more
+  OCR work than one document gets (layer2_numeric_ocr.OcrBudget). A document
+  must not earn a PASS by being too costly to check.
 - PASS   otherwise. Unconfirmed OCR wobble on a minor field (a line-item unit
   price) is listed in the report but does not stop the agent: Layer 1 found no
   trick there and the agent does not act on that number.
@@ -46,7 +49,8 @@ def _line(f: FieldResult) -> str:
     return f"{who}: agent reads {f.agent_reads}, humans see {f.human_sees}."
 
 
-def decide(fields: list[FieldResult], findings: list[Finding]) -> tuple[Verdict, int, str, dict[str, str]]:
+def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 0) -> tuple[Verdict, int, str, dict[str, str]]:
+    """`unchecked`: how many of `fields` were not compared with the page (OCR budget spent)."""
     bad = [f for f in fields if f.status in (FieldStatus.MISMATCH, FieldStatus.HIDDEN)]
     review = [f for f in fields if f.status == FieldStatus.REVIEW]
     critical_review = [f for f in review if is_critical(f)]
@@ -55,6 +59,10 @@ def decide(fields: list[FieldResult], findings: list[Finding]) -> tuple[Verdict,
         verdict, risk = Verdict.BLOCK, min(100, 80 + 5 * len(bad))
         n = len(bad)
         summary = f"BLOCK: {n} field{'s' if n != 1 else ''} disagree{'' if n != 1 else 's'}. " + " ".join(_line(f) for f in bad[:3])
+    elif unchecked:
+        verdict, risk = Verdict.REVIEW, 60
+        summary = (f"REVIEW: TwoFace stops checking a document after a fixed amount of work. "
+                   f"{unchecked} of {len(fields)} numbers were not compared with the page, so a human should look.")
     elif critical_review:
         verdict, risk = Verdict.REVIEW, min(75, 50 + 5 * len(critical_review))
         n = len(critical_review)
