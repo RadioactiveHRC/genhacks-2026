@@ -25,7 +25,37 @@ def capped_dpi(rect: pymupdf.Rect, dpi: float, max_pixels: int) -> int:
     return max(1, int(dpi * (max_pixels / pixels) ** 0.5))
 
 
+def is_mupdf_error(exc: BaseException) -> bool:
+    """Did MuPDF itself give up on the document (a damaged page tree, nesting too deep, a
+    page of no size)? PyMuPDF raises these as FzError..., or as RuntimeError("code=N: ...").
+    They are the file's fault. Any other error is ours and must stay an error."""
+    return isinstance(exc, pymupdf.mupdf.FzErrorBase) or (isinstance(exc, RuntimeError) and str(exc).startswith("code="))
+
+
+def free_pdf_cache() -> None:
+    """Empty MuPDF's store: its cache of decoded pictures, fonts and other page resources.
+
+    MuPDF keeps what it decodes for the whole process, up to 256 MB, and closing the
+    document gives back only part of it. A Letter scan at 300 DPI is 25 MB once decoded, so
+    each big upload left the server a little fatter: at `docker run --memory=512m` it was
+    killed after about a dozen 5 MB uploads. PyMuPDF has no setting for a smaller store, so
+    we empty it after each page and each document.
+
+    The price: a font or logo that several pages share is loaded again for each page. That
+    is a few milliseconds a page for an ordinary font, and it reached 0.3 s over five pages
+    that shared one large font. (The one thing documents share is the colour conversion
+    MuPDF sets up for a pair of colour profiles; building it again costs about 2 ms a page
+    for gray text and about 12 ms a page that uses CMYK.)
+
+    Call it while no other thread is using PyMuPDF (the API holds its PDF lock).
+    """
+    pymupdf.TOOLS.store_shrink(100)
+
+
 def render_page_png(pdf_bytes: bytes, index: int, dpi: int = 110) -> bytes:
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        page = doc[index]
-        return page.get_pixmap(dpi=capped_dpi(page.rect, dpi, MAX_PAGE_PIXELS), alpha=False).tobytes("png")
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            page = doc[index]
+            return page.get_pixmap(dpi=capped_dpi(page.rect, dpi, MAX_PAGE_PIXELS), alpha=False).tobytes("png")
+    finally:
+        free_pdf_cache()

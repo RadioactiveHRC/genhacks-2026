@@ -1,12 +1,14 @@
 """API tests in mock mode (no engine needed)."""
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.engine.pdfs import build_picture_pages, mupdf_store_bytes
 from twoface import api
 
 
@@ -24,6 +26,10 @@ def make_pdf(pages: int = 1) -> bytes:
     data = doc.tobytes()
     doc.close()
     return data
+
+
+def _upload(client, route="/api/verify", data=None):
+    return client.post(route, files={"file": ("a.pdf", data or make_pdf(), "application/pdf")})
 
 
 def test_health(client):
@@ -56,6 +62,32 @@ def test_verify_upload_ok_and_rejections(client):
     assert client.post("/api/verify", files={"file": ("big.pdf", big, "application/pdf")}).status_code == 413
 
 
+@pytest.mark.parametrize("route", ["/api/verify", "/api/agent"])
+@pytest.mark.parametrize("error", ["LimitReachedError", "PdfReadError", "RecursionError", "ValueError", "NotImplementedError"])
+def test_a_pdf_that_pypdf_cannot_read_is_a_422_not_a_500(monkeypatch, caplog, route, error):
+    """pypdf gives the text the agent reads. It refuses a stream that would unpack to
+    something huge (LimitReachedError), and it is stricter than MuPDF about damaged files:
+    it raises its own errors and plain ones too (ValueError for odd font widths,
+    NotImplementedError for a filter it does not know). Either way the upload could not be
+    checked, and the answer has to say so. The log names the kind of error and where it was
+    raised, and nothing more: the message of a pypdf error can quote the file."""
+    import builtins
+
+    import pypdf.errors
+
+    kind = getattr(pypdf.errors, error, None) or getattr(builtins, error)
+
+    def refuse(pdf_bytes, extractor):
+        raise kind("Invalid object: b'Jane Doe, account 12345'")
+
+    monkeypatch.setattr(api, "extract_text", refuse)
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        r = _upload(client, route)
+    assert (r.status_code, r.json()) == (422, {"detail": "That PDF could not be read."})
+    assert f"{kind.__name__} at test_api.py:" in caplog.text and "Jane Doe" not in caplog.text
+    assert api._uploads.in_flight == 0
+
+
 @pytest.mark.parametrize("inches", [100, 200])
 def test_giant_page_gets_a_smaller_preview(client, inches):
     """A tiny PDF with one huge page OOM-killed the 512 MB container (100 in) or hit MuPDF's
@@ -71,6 +103,35 @@ def test_giant_page_gets_a_smaller_preview(client, inches):
     png = base64.b64decode(page["image"].split(",", 1)[1])
     width, height = struct.unpack(">II", png[16:24])  # the PNG header's IHDR chunk
     assert page["dpi"] < api.RENDER_DPI and width * height <= api.MAX_PAGE_PIXELS
+
+
+def test_page_previews_leave_nothing_in_mupdfs_store(client, monkeypatch):
+    """The preview of each page is where most of a scan's memory went: MuPDF kept the decoded
+    picture after the document was closed (see free_pdf_cache)."""
+    at_page_start: list[int] = []
+    real = api.capped_dpi
+
+    def watched(*args):
+        at_page_start.append(mupdf_store_bytes())
+        return real(*args)
+
+    monkeypatch.setattr(api, "capped_dpi", watched)
+    pymupdf.TOOLS.store_shrink(100)
+    r = client.post("/api/verify", files={"file": ("scan.pdf", build_picture_pages(pages=3), "application/pdf")})
+    assert r.status_code == 200 and len(r.json()["pages"]) == 3
+    assert at_page_start == [0, 0, 0]  # the page before had been cleared away
+    assert mupdf_store_bytes() == 0
+
+
+def test_a_failed_preview_leaves_nothing_in_mupdfs_store(monkeypatch):
+    def fail_after_drawing(data, *args):
+        raise RuntimeError("the picture could not be encoded")
+
+    monkeypatch.setattr(api.base64, "b64encode", fail_after_drawing)
+    pymupdf.TOOLS.store_shrink(100)
+    with pytest.raises(RuntimeError):
+        api._render_pages(build_picture_pages())
+    assert mupdf_store_bytes() == 0
 
 
 def test_agent_guard_off_and_on(client):
@@ -116,3 +177,56 @@ def test_site_answers_while_a_pdf_is_processing(client, monkeypatch, route):
         finally:
             release.set()
         assert upload.result(timeout=10).status_code == 200
+
+
+def test_health_does_not_wait_for_the_pdf_lock(monkeypatch):
+    """Real mode, engine already probed: /api/health must not touch the lock at all."""
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.setattr(api, "_engine_ok", True)
+    held, release = threading.Event(), threading.Event()
+
+    def hold_the_lock():
+        with api._pdf_lock:
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold_the_lock)
+    holder.start()
+    try:
+        assert held.wait(5)
+        with ThreadPoolExecutor(1) as pool:
+            r = pool.submit(TestClient(api.app).get, "/api/health").result(timeout=2)
+        assert r.status_code == 200 and r.json()["mock"] is False
+    finally:
+        release.set()
+        holder.join()
+
+
+def test_startup_probes_the_engine(monkeypatch):
+    monkeypatch.delenv("TWOFACE_MOCK", raising=False)
+    monkeypatch.setattr(api, "_engine_ok", None)
+    with TestClient(api.app) as started:  # `with` runs the app's startup, like uvicorn does
+        assert api._engine_ok is True  # known before the first request
+        assert started.get("/api/health").json()["mock"] is False
+
+
+def test_two_cold_requests_build_a_scenario_once(client, monkeypatch):
+    slow_started, release = threading.Event(), threading.Event()
+    real = api._scenario_assets
+    calls = []
+
+    def counting(scenario_id):
+        calls.append(scenario_id)
+        slow_started.set()
+        release.wait(10)
+        return real(scenario_id)
+
+    monkeypatch.setattr(api, "_scenario_assets", counting)
+    with client, ThreadPoolExecutor(2) as pool:
+        a = pool.submit(client.post, "/api/scenarios/benign-invoice/verify")
+        assert slow_started.wait(5)
+        b = pool.submit(client.post, "/api/scenarios/benign-invoice/verify")
+        time.sleep(0.2)  # the second request is now waiting for the lock
+        release.set()
+        assert a.result(timeout=20).status_code == 200 and b.result(timeout=20).status_code == 200
+    assert calls == ["benign-invoice"]

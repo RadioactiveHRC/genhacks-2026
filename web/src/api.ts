@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-// Turn any failed response into a readable message (413/422 get friendly wording).
+// Turn any failed response into a readable message (413/422/503 get friendly wording).
 async function check(res: Response): Promise<Response> {
   if (res.ok) return res;
   let detail = "";
@@ -22,6 +22,9 @@ async function check(res: Response): Promise<Response> {
   }
   if (res.status === 413) throw new ApiError(413, "That file is too large. The limit is 5 MB.");
   if (res.status === 422) throw new ApiError(422, detail || "That file is not a PDF we can read (PDFs only, up to 5 pages).");
+  // 503: the server checks one PDF at a time and its short queue is full. The host's proxy can
+  // also answer 503 (with no JSON) while the app restarts, so there is a fallback message.
+  if (res.status === 503) throw new ApiError(503, detail || "TwoFace is busy right now. Try again in a few seconds.");
   throw new ApiError(res.status, detail || `The server returned an error (${res.status}).`);
 }
 

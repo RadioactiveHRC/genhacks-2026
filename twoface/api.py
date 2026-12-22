@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import threading
+import traceback
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 import pymupdf
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -26,22 +30,40 @@ from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
 from twoface import __version__, verify_pdf
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
-from twoface.render import MAX_PAGE_PIXELS, capped_dpi
+from twoface.gate import MAX_BYTES, MAX_UPLOADS_IN_FLIGHT, TOO_LARGE_MESSAGE, UploadGate, UploadQueue
+from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache, is_mupdf_error
 from twoface.schema import Report, Verdict
+
+log = logging.getLogger(__name__)
+# pypdf's warnings quote names from the file it reads, and uploads are other people's documents.
+logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "fixtures" / "reports"
 BENCHMARK = ROOT / "eval" / "results" / "summary.json"
 WEB_DIST = ROOT / "web" / "dist"
 
-MAX_BYTES = 5 * 1024 * 1024
 MAX_PAGES = 5
 RENDER_DPI = 110
-# A multipart body is a little bigger than the file inside it.
-_MULTIPART_SLACK = 256 * 1024
+# How many uploads may be inside the server at once, and their other limits: twoface/gate.py.
+_uploads = UploadQueue(MAX_UPLOADS_IN_FLIGHT)
 
-app = FastAPI(title="TwoFace", version=__version__,
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # Find out before the first visitor whether the real engine is there. The probe needs the
+    # PDF lock; left to the first /api/health, it had to wait behind whatever PDF was being
+    # checked (7.8 s behind one slow upload on a fresh container).
+    if not _forced_mock():
+        await run_in_threadpool(_probe_engine)
+    yield
+
+
+app = FastAPI(title="TwoFace", version=__version__, lifespan=_lifespan,
               description="Catch financial PDFs where the AI agent reads different numbers than a human sees.")
+# Starlette puts the middleware added last on the outside. The gate is added first, so CORS wraps
+# it and a "busy" answer still carries the CORS headers that the dev web app (port 5173) needs.
+app.add_middleware(UploadGate, queue=_uploads, router=app.router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -73,24 +95,28 @@ def _forced_mock() -> bool:
     return os.environ.get("TWOFACE_MOCK", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-_engine_ok = False  # once the real engine works we stop probing
+_engine_ok: Optional[bool] = None  # None until probed; the code can't change while we run
 
 
-def _engine_available() -> bool:
+def _probe_engine() -> bool:
     """True if verify_pdf and scenario_pdf are implemented (not the NotImplementedError stubs)."""
     global _engine_ok
-    if _engine_ok:
-        return True
     try:
         with _pdf_lock:
             scenario_pdf(SCENARIOS[0]["id"])
             verify_pdf(b"%PDF-1.4")
+        ok = True
     except NotImplementedError:
-        return False
+        ok = False
     except Exception:  # noqa: BLE001 - any other error means the real code ran
-        pass
-    _engine_ok = True
-    return True
+        ok = True
+    _engine_ok = ok
+    return ok
+
+
+def _engine_available() -> bool:
+    """The startup probe's answer. Probes now only if the app was started without its lifespan."""
+    return _engine_ok if _engine_ok is not None else _probe_engine()
 
 
 def _mock_mode() -> bool:
@@ -139,27 +165,35 @@ def _mock_pdf(report: Report) -> bytes:
 def _render_pages(pdf_bytes: bytes) -> list[dict]:
     """Render each page to a PNG data URL, one page at a time (low memory)."""
     pages: list[dict] = []
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        for i, page in enumerate(doc):
-            # A giant page gets a smaller preview; the overlay is placed in page points, so it still lines up.
-            dpi = capped_dpi(page.rect, RENDER_DPI, MAX_PAGE_PIXELS)
-            pix = page.get_pixmap(dpi=dpi, alpha=False)
-            png = pix.tobytes("png")
-            pages.append({
-                "index": i,
-                "width": float(page.rect.width),
-                "height": float(page.rect.height),
-                "dpi": dpi,
-                "image": "data:image/png;base64," + base64.b64encode(png).decode(),
-            })
-            pix = None  # free the pixmap before the next page
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            for i, page in enumerate(doc):
+                # A giant page gets a smaller preview; the overlay is placed in page points, so it still lines up.
+                dpi = capped_dpi(page.rect, RENDER_DPI, MAX_PAGE_PIXELS)
+                pix = page.get_pixmap(dpi=dpi, alpha=False)
+                png = pix.tobytes("png")
+                pages.append({
+                    "index": i,
+                    "width": float(page.rect.width),
+                    "height": float(page.rect.height),
+                    "dpi": dpi,
+                    "image": "data:image/png;base64," + base64.b64encode(png).decode(),
+                })
+                pix = None  # free the pixmap before the next page
+                free_pdf_cache()  # and the pictures MuPDF decoded for this one
+    except Exception as exc:
+        if is_mupdf_error(exc):  # a page MuPDF cannot draw, such as one of no size
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
+    finally:
+        free_pdf_cache()  # also when a page fails: MuPDF keeps them after the document is closed
     return pages
 
 
 def _check_pdf(pdf_bytes: bytes) -> None:
     """Our own cheap validation so bad uploads get a clean 422 in every mode."""
     if len(pdf_bytes) > MAX_BYTES:
-        raise PDFTooLarge("File is larger than 5 MB.")
+        raise PDFTooLarge(TOO_LARGE_MESSAGE)
     if b"%PDF" not in pdf_bytes[:1024]:
         raise NotAPDF("That file is not a PDF.")
     try:
@@ -177,14 +211,20 @@ def _check_pdf(pdf_bytes: bytes) -> None:
         raise TooManyPages(f"PDF has {count} pages; the limit is {MAX_PAGES}.")
 
 
-def _read_upload(request: Request, file: UploadFile) -> bytes:
-    """Read an upload, enforcing the 5 MB cap by header AND by real byte count."""
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_BYTES + _MULTIPART_SLACK:
-        raise PDFTooLarge("File is larger than 5 MB.")
+def _check_upload_size(file: UploadFile) -> None:
+    """Refuse a file over the cap before it waits for the PDF lock. Reads nothing: the byte
+    count that the multipart parser kept is enough. (UploadGate already refused a body that
+    was far too big; this catches a file just over the cap.)"""
+    if file.size is not None and file.size > MAX_BYTES:
+        raise PDFTooLarge(TOO_LARGE_MESSAGE)
+
+
+def _read_upload(file: UploadFile) -> bytes:
+    """Read an upload into memory. Call it while holding _pdf_lock: until then the upload sits
+    in its temp file, so 40 waiting uploads are not 40 x 5 MB of memory."""
     data = file.file.read(MAX_BYTES + 1)  # never read more than the cap + 1 byte
     if len(data) > MAX_BYTES:
-        raise PDFTooLarge("File is larger than 5 MB.")
+        raise PDFTooLarge(TOO_LARGE_MESSAGE)
     return data
 
 
@@ -205,8 +245,13 @@ def _build_response(report: Report, pdf_bytes: bytes, agent_text: list[str], moc
 
 def _unanalyzed_report(filename: str, pdf_bytes: bytes) -> Report:
     """Mock-mode report for an upload: honest 'we did not analyze this'."""
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        pages = [{"index": i, "width": p.rect.width, "height": p.rect.height} for i, p in enumerate(doc)]
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            pages = [{"index": i, "width": p.rect.width, "height": p.rect.height} for i, p in enumerate(doc)]
+    except Exception as exc:
+        if is_mupdf_error(exc):
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
     return Report.model_validate({
         "filename": filename, "verdict": Verdict.REVIEW.value, "risk": 0,
         "summary": "Mock mode: the detection engine is not connected, so this upload was not analyzed.",
@@ -217,7 +262,19 @@ def _unanalyzed_report(filename: str, pdf_bytes: bytes) -> Report:
 def _verify_bytes(pdf_bytes: bytes, filename: str) -> tuple[Report, list[str], bool]:
     """Verify an uploaded PDF. Returns (report, agent_text per page, mock?)."""
     _check_pdf(pdf_bytes)
-    text = extract_text(pdf_bytes, "pypdf")
+    try:
+        text = extract_text(pdf_bytes, "pypdf")
+    except ImportError:
+        raise  # pypdf itself is missing or broken: that is our fault, not the file's
+    except Exception as exc:  # noqa: BLE001 - pypdf cannot read it, or refuses to unpack something huge
+        # The agent's reader is the one that failed, so there is nothing to compare. A 422 says
+        # so; left alone, the error became a 500. pypdf raises many kinds of error on a damaged
+        # file (ValueError and NotImplementedError among them), so none is singled out. The log
+        # gets the kind of error and where it was raised, never its message: that can quote the file.
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        log.warning("the text reader could not read an upload: %s at %s:%s",
+                    type(exc).__name__, Path(where.filename).name, where.lineno)
+        raise NotAPDF("That PDF could not be read.") from exc
     if not _forced_mock():
         try:
             return verify_pdf(pdf_bytes, filename=filename, max_pages=MAX_PAGES, max_bytes=MAX_BYTES), text, False
@@ -252,12 +309,16 @@ def _scenario_assets(scenario_id: str) -> tuple[bytes, Report, list[str], bool]:
 
 
 @app.get("/api/health")
-def health() -> dict:
+async def health() -> dict:
+    # `async def`, and no PDF lock: a health check must answer even when every worker thread
+    # is busy with PDFs. The engine was probed at startup, so nothing here waits.
+    if _engine_ok is None and not _forced_mock():
+        await run_in_threadpool(_probe_engine)  # only when the app runs without its lifespan
     return {"ok": True, "version": __version__, "mock": _mock_mode()}
 
 
 @app.get("/api/scenarios")
-def scenarios() -> list[dict]:
+async def scenarios() -> list[dict]:
     return SCENARIOS
 
 
@@ -265,7 +326,8 @@ def scenarios() -> list[dict]:
 def scenario_pdf_route(scenario_id: str) -> Response:
     if scenario_id not in _pdf_cache:
         with _pdf_lock:
-            _pdf_cache[scenario_id] = _scenario_assets(scenario_id)[0]
+            if scenario_id not in _pdf_cache:  # another request may have built it while we waited
+                _pdf_cache[scenario_id] = _scenario_assets(scenario_id)[0]
     return Response(_pdf_cache[scenario_id], media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{scenario_id}.pdf"'})
 
@@ -275,17 +337,19 @@ def verify_scenario(scenario_id: str) -> dict:
     key = f"{scenario_id}|{_mock_mode()}"
     if key not in _verify_cache:
         with _pdf_lock:
-            pdf, report, text, mock = _scenario_assets(scenario_id)
-            _pdf_cache[scenario_id] = pdf
-            _verify_cache[key] = _build_response(report, pdf, text, mock)
+            if key not in _verify_cache:  # another request may have filled it while we waited
+                pdf, report, text, mock = _scenario_assets(scenario_id)
+                _pdf_cache[scenario_id] = pdf
+                _verify_cache[key] = _build_response(report, pdf, text, mock)
     return _verify_cache[key]
 
 
 @app.post("/api/verify")
-def verify_upload(request: Request, file: UploadFile = File(...)) -> dict:
+def verify_upload(file: UploadFile = File(...)) -> dict:
     # Plain `def`: FastAPI runs it in a thread, so a slow PDF never freezes other visitors.
-    data = _read_upload(request, file)
+    _check_upload_size(file)
     with _pdf_lock:
+        data = _read_upload(file)
         report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
         return _build_response(report, data, text, mock)
 
@@ -295,27 +359,28 @@ def agent_scenario(scenario_id: str, guard: bool = Query(False)) -> dict:
     key = (f"{scenario_id}|{_mock_mode()}", guard)
     if key not in _agent_cache:
         with _pdf_lock:
-            scenario = _scenario(scenario_id)
-            pdf, report, text, mock = _scenario_assets(scenario_id)
-            run = guarded.run(pdf, scenario["agent"], guard, report=report, text="\n".join(text))
-            out = run.to_dict()
-            if mock:
-                out["mock"] = True
-            _agent_cache[key] = out
+            if key not in _agent_cache:  # another request may have filled it while we waited
+                scenario = _scenario(scenario_id)
+                pdf, report, text, mock = _scenario_assets(scenario_id)
+                run = guarded.run(pdf, scenario["agent"], guard, report=report, text="\n".join(text))
+                out = run.to_dict()
+                if mock:
+                    out["mock"] = True
+                _agent_cache[key] = out
     return _agent_cache[key]
 
 
 @app.post("/api/agent")
 def agent_upload(
-    request: Request,
     file: UploadFile = File(...),
     agent: str = Query(AP_AGENT),
     guard: bool = Query(False),
 ) -> dict:
     if agent not in (AP_AGENT, UNDERWRITER):
         raise HTTPException(422, f"agent must be {AP_AGENT!r} or {UNDERWRITER!r}")
-    data = _read_upload(request, file)
+    _check_upload_size(file)
     with _pdf_lock:
+        data = _read_upload(file)
         report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
         out = guarded.run(data, agent, guard, report=report, text="\n".join(text)).to_dict()
     if mock:
@@ -332,14 +397,23 @@ def benchmark() -> Response:
 
 # --------------------------------------------------------------------------- web app (SPA)
 
+def _web_file(path: str) -> Path:
+    """The file of the built web app to send for `path`: that file if web/dist has it, else
+    index.html (the web app does its own routing)."""
+    try:
+        candidate = (WEB_DIST / path).resolve()
+        # Only serve real files that live inside web/dist (blocks ../ tricks).
+        if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+            return candidate
+    except (OSError, ValueError):  # a name too long for the file system, or with a null byte in it
+        pass
+    return WEB_DIST / "index.html"
+
+
 if WEB_DIST.is_dir():
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
         if path.startswith("api/"):
             raise HTTPException(404, "not found")
-        candidate = (WEB_DIST / path).resolve()
-        # Only serve real files that live inside web/dist (blocks ../ tricks).
-        if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
-            return FileResponse(candidate)
-        return FileResponse(WEB_DIST / "index.html")
+        return FileResponse(_web_file(path))
