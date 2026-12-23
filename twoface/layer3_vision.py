@@ -15,6 +15,7 @@ import base64
 import hashlib
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -92,6 +93,25 @@ def _call(provider: str, png: bytes, kind: str) -> Optional[str]:
     return r.json()["content"][0]["text"]
 
 
+def _save_answer(cache_file: Path, text: str) -> None:
+    """Write an answer to the cache so that a reader sees no file or the whole answer.
+
+    Written straight to its final name, the file is there before its text is: empty at
+    first, and cut short for good if the write fails half-way. Another thread or process
+    that reads the same crop (a second upload, a test run, the benchmark) would take an
+    empty file for "no answer" and a short one for the amount. So the text goes into a temp
+    file beside the final one, and os.replace puts it in place in one step. Each writer has
+    its own temp file: with a shared name, the first rename takes the file away from the
+    second writer. (attacks/fonts.py caches fonts the same way.)
+    """
+    tmp = cache_file.with_name(f"{cache_file.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, cache_file)
+    finally:
+        tmp.unlink(missing_ok=True)  # only still there if the write or the rename failed
+
+
 def read_value(png_bytes: bytes, kind: str = "amount") -> Optional[str]:
     """The characters the model sees in the crop, or None on any problem."""
     try:
@@ -113,7 +133,7 @@ def read_value(png_bytes: bytes, kind: str = "amount") -> Optional[str]:
             return None
         try:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
-            cache_file.write_text(text)
+            _save_answer(cache_file, text)
         except OSError:
             pass  # not writable: skip caching
         return text

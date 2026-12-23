@@ -95,7 +95,7 @@ def test_a_bug_while_drawing_the_pages_is_still_a_500(monkeypatch, bug):
     def broken(*args, **kwargs):
         raise bug
 
-    monkeypatch.setattr(api, "capped_dpi", broken)
+    monkeypatch.setattr(api, "render_capped", broken)
     with TestClient(api.app, raise_server_exceptions=False) as client:
         assert _upload(client).status_code == 500
     assert api._uploads.in_flight == 0 and pdfs.mupdf_store_bytes() == 0
