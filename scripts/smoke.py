@@ -28,6 +28,16 @@ clean-up (twoface/render.py), the preview limit (twoface/api.py) and the upload 
 (twoface/gate.py); an older build goes down. It uploads about 450 MB in all, so on a shared
 live site pass a smaller --row-size and --storm-size (0 skips that part).
 
+Last, --hostile checks the upload sandbox (scripts/smoke_sandbox.py), and only on a server
+whose /api/health says it is on: without it these files take the server down, so the checks
+fail and nothing is sent. The three demo PDFs, uploaded, must be judged as their scenario
+routes judge them. Then five files of a few KB (a JPEG 2000 picture and a progressive JPEG
+that declare huge sizes, hidden text that one character map turns into 51 million characters,
+a string of 3,000,000, and 400 knockout transparency groups) must each get a 422 that says
+why, within the time limit and 10 s, while /api/health answers within 1 s, and a normal
+upload must pass afterwards. The last one holds the server for the whole time limit. Each
+upload's cost is printed from its X-TwoFace-Sandbox header.
+
 Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a required check failed.
 """
 
@@ -48,6 +58,7 @@ from urllib.parse import urlsplit
 import httpx
 import pymupdf
 
+import smoke_sandbox
 from smoke_pdfs import MB, make_noise_pdf, make_pdf, make_scan_pdf, preview_of, raw_pdf
 
 # scenario id -> (verdict, field name, human sees, agent reads)
@@ -184,7 +195,7 @@ class Smoke:
         kinds = ", ".join(sorted({kind for kind, _, _, _ in previews}))
         ok = len(previews) == 5 and largest <= PREVIEW_BYTES and len(r.content) <= 8 * MB
         return ok, (f"200 in {took:.1f}s for a {len(data) / MB:.1f} MB PDF: 5 previews ({kinds}), largest {largest / MB:.2f} MB, "
-                    f"answer {len(r.content) / MB:.1f} MB")
+                    f"answer {len(r.content) / MB:.1f} MB{smoke_sandbox.note(r)}")
 
     def hostile_type(self) -> tuple[bool, str]:
         """One 600 pt amount: Layer 2's OCR crop used to be 80-226 megapixels."""
@@ -288,7 +299,8 @@ class Smoke:
             times.append(time.perf_counter() - t)
             if r.status_code != 200:
                 return False, f"upload {i + 1} of {n}: HTTP {r.status_code} {r.text[:120]}"
-        return True, f"{n} x {len(data) / MB:.1f} MB: all 200; first {times[0]:.1f}s, slowest {max(times):.1f}s"
+        return True, (f"{n} x {len(data) / MB:.1f} MB: all 200; first {times[0]:.1f}s, slowest {max(times):.1f}s"
+                      f"{smoke_sandbox.note(r)}")
 
     def storm(self, data: bytes, n: int) -> tuple[bool, str]:
         """n uploads of one PDF at once. The server checks one PDF at a time and keeps a short
@@ -424,6 +436,8 @@ class Smoke:
                        lambda: self.storm(padded, storm_size))
             self.check(f"{storm_size} uploads at once, a 5 MB noisy scan: each 200 or 503, health stays prompt",
                        lambda: self.storm(scan, storm_size))
+        if hostile:
+            smoke_sandbox.run(self)
         self.check("GET /api/health still ok at the end", self.health)
         return all(r["ok"] for r in self.results if r["required"])
 
