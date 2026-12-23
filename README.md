@@ -34,6 +34,8 @@ Every number here comes from [`eval/results/report.md`](eval/results/report.md).
 | Tampered fields where TwoFace recovered the true value | 91.4% | — |
 | Speed / memory | median 1.8 s per page, peak 341 MB (under the 512 MB budget) | — |
 
+The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest.
+
 The ablation shows why both layers matter:
 
 | Layers on | Detection | False alarms |
@@ -75,7 +77,7 @@ flowchart LR
 3. **Layer 3: vision-LLM tiebreaker** (optional, needs an API key). It sees only the tiny crop, and only when OCR disagrees and Layer 1 found no trick.
 4. **Verdict.**
    - **BLOCK** if any field is confirmed different or hidden.
-   - **REVIEW** if a decision-critical field (total, balance, net pay, account, routing) can't be confirmed.
+   - **REVIEW** if a decision-critical field (total, balance, net pay, account, routing) can't be confirmed, or if the document needs more OCR than one document gets (600 Tesseract runs). The numbers it didn't reach are listed as not compared, so a document can't pass by being too costly to check.
    - **PASS** otherwise.
 
 **Why not just OCR everything?** OCR alone quietly misreads digits on honest documents, and it can never prove tampering. Two signals do better: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, the disagreement *is* the evidence, and TwoFace hands back what a human sees.
@@ -97,7 +99,7 @@ def pay_invoice(invoice): ...
 
 ## Run it
 ```bash
-pip install -r requirements-dev.txt      # app + test packages; also needs the tesseract-ocr system package
+pip install -c constraints.txt -r requirements-dev.txt   # Python 3.12 to 3.14; app + test packages; also needs the tesseract-ocr system package
 cd web && npm ci && npm run build && cd ..
 uvicorn twoface.api:app --port 8000      # open http://localhost:8000
 

@@ -7,9 +7,10 @@ import pytest
 from reportlab.pdfgen import canvas
 
 import pdfs
-from twoface import NotAPDF, PDFTooLarge, TooManyPages, verify_pdf
+from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, render, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
-from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi
+from twoface.errors import SettingError, TwoFaceError
+from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi, render_page_png
 from twoface.schema import FieldStatus, Report, Verdict
 
 
@@ -105,6 +106,106 @@ def test_layer1_only_marks_techniques_hidden(monkeypatch):
     assert total(r).status == FieldStatus.HIDDEN and total(r).decided_by == "layer1"
 
 
+@pytest.mark.parametrize("value", ["12", "1;2", "one", "1,2,4", "0", "1 2", "1,,x", "layer2", "1,2,3,33"])
+def test_a_layers_value_we_do_not_know_is_an_error_not_a_silent_off(monkeypatch, value):
+    """"12" (a missing comma) used to leave no layer 2 in the set: OCR never ran, and nothing said so."""
+    monkeypatch.setenv("TWOFACE_LAYERS", value)
+    with pytest.raises(SettingError, match="TWOFACE_LAYERS"):
+        verify_pdf(pdfs.build(pdfs.invisible))
+    with pytest.raises(SettingError):  # and before the file is looked at: it is not the file's fault
+        verify_pdf(b"this is not a PDF")
+    assert not issubclass(SettingError, TwoFaceError)  # so the API can never answer it with a 422
+
+
+@pytest.mark.parametrize("program", ["/no/such/tesseract", "/bin/echo"])  # missing, or not Tesseract at all
+def test_ocr_switched_on_with_no_tesseract_to_run_is_an_error_not_a_quiet_review(monkeypatch, program):
+    """It used to start, list layer 2 as running, and answer REVIEW for every number."""
+    import pytesseract
+
+    monkeypatch.setattr(layer2, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", program)
+    for value in ("", "1,2", "2", "3", "1,2,3"):
+        monkeypatch.setenv("TWOFACE_LAYERS", value)
+        with pytest.raises(SettingError, match="tesseract program cannot be run"):
+            engine.layers_in_use()
+        with pytest.raises(SettingError):  # before the file is looked at: it is not the file's fault
+            verify_pdf(b"this is not a PDF")
+    assert layer2._tesseract_answers is False  # a failure is not remembered as a yes
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")  # layer 1 needs no Tesseract
+    assert engine.layers_in_use() == ["layer1"]
+    assert verify_pdf(pdfs.build(pdfs.clean)).layers_used == ["layer1"]
+
+
+def test_tesseract_is_asked_for_once_not_on_every_check(monkeypatch):
+    import pytesseract
+
+    asked: list[int] = []
+    monkeypatch.setattr(layer2, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract, "get_tesseract_version", lambda: asked.append(1))
+    monkeypatch.delenv("TWOFACE_LAYERS", raising=False)
+    for _ in range(3):
+        assert engine.layers_in_use() == ["layer1", "layer2"]
+    assert asked == [1]  # the health check asks on every call, so the answer is kept
+
+
+@pytest.mark.parametrize("value, used", [
+    (None, ["layer1", "layer2"]), ("", ["layer1", "layer2"]), (" ", ["layer1", "layer2"]),
+    ("1", ["layer1"]), ("1,", ["layer1"]), ("1,2", ["layer1", "layer2"]), (" 1 , 2 ", ["layer1", "layer2"]),
+    ("2", ["layer1", "layer2"]), ("2,1", ["layer1", "layer2"]),
+    ("1,2,3", ["layer1", "layer2"]), ("3", ["layer1", "layer2"]),  # no vision key here, so no layer 3
+])
+def test_the_layers_setting_decides_what_runs(monkeypatch, value, used):
+    if value is not None:
+        monkeypatch.setenv("TWOFACE_LAYERS", value)
+    assert engine.layers_in_use() == used
+
+
+def test_a_report_lists_the_layers_that_health_would(monkeypatch):
+    for value in ("1", "2"):
+        monkeypatch.setenv("TWOFACE_LAYERS", value)
+        assert verify_pdf(pdfs.build(pdfs.invisible)).layers_used == engine.layers_in_use()
+
+
+def test_layer3_is_listed_only_with_a_provider_and_its_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("TWOFACE_VISION_PROVIDER", "gemini")
+    assert engine.layers_in_use() == ["layer1", "layer2"]  # a provider with no key cannot run
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    assert engine.layers_in_use() == ["layer1", "layer2", "layer3"]
+    assert engine.layers_in_use(use_vision=False) == ["layer1", "layer2"]
+    monkeypatch.setenv("TWOFACE_LAYERS", "3")
+    assert engine.layers_in_use() == ["layer1", "layer2", "layer3"]  # layer 3 reads layer 2's crops
+    monkeypatch.setenv("TWOFACE_LAYERS", "1,2")
+    assert engine.layers_in_use() == ["layer1", "layer2"]
+
+
+def test_a_layer_that_is_off_really_does_not_run(monkeypatch, tmp_path):
+    """The report's list and what runs come from one place. Layer 3 matters most: it sends a
+    crop of the document to another company, so "off" must mean that nothing is sent."""
+    ocr_runs, crops_sent = [], []
+    real_ocr = engine.read_candidate
+    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, *rest: ocr_runs.append(cand) or real_ocr(page, cand, *rest))
+    monkeypatch.setattr(engine.layer3_vision, "read_value", lambda png, kind: crops_sent.append(kind))
+    monkeypatch.setenv("TWOFACE_VISION_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    remap = pdfs.build_remap(tmp_path)  # OCR and the text layer disagree: the case layer 3 is asked about
+
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")
+    assert verify_pdf(remap).layers_used == ["layer1"] and not ocr_runs and not crops_sent
+    monkeypatch.setenv("TWOFACE_LAYERS", "1,2")
+    assert verify_pdf(remap).layers_used == ["layer1", "layer2"] and ocr_runs and not crops_sent
+    monkeypatch.setenv("TWOFACE_LAYERS", "1,2,3")
+    assert verify_pdf(remap, use_vision=False).layers_used == ["layer1", "layer2"] and not crops_sent
+    assert verify_pdf(remap).layers_used == ["layer1", "layer2", "layer3"] and crops_sent
+
+
+def test_peak_memory_is_in_megabytes_on_linux_and_on_a_mac():
+    assert engine._megabytes(350 * 1024, "linux") == 350.0  # Linux counts in kilobytes
+    assert engine._megabytes(350 * 1024 * 1024, "darwin") == 350.0  # macOS counts in bytes
+    # And on whatever machine runs this: a Mac used to report about 200,000 "MB" here.
+    assert 1 < verify_pdf(pdfs.build(pdfs.invisible)).peak_rss_mb < 16_384
+
+
 # ---- benign documents must PASS -----------------------------------------------
 
 @pytest.mark.parametrize("build", [pdfs.build_searchable_scan, pdfs.build_dark_band, pdfs.build_footnotes])
@@ -153,6 +254,86 @@ def test_giant_type_crop_stays_inside_the_memory_cap():
     img, ink = layer2._prepare(page, page.rect, dpi=layer2.SMALL_DPI)
     assert ink  # the digits are still there, just with fewer pixels each
     assert img.width * img.height <= 1.1 * MAX_CROP_PIXELS  # 10% slack for the white border
+
+
+def test_a_drawn_picture_stays_in_mupdfs_store_after_its_document_is_closed():
+    """Why free_pdf_cache is called after a document is closed. If MuPDF ever gives this
+    memory back by itself, this test fails, and those calls (the ones in a `finally`) can go.
+    The calls after each page stay either way: they keep one open document from holding the
+    pictures of all its pages at once."""
+    pymupdf.TOOLS.store_shrink(100)
+    with pymupdf.open(stream=pdfs.build_picture_pages(side=800), filetype="pdf") as doc:
+        doc[0].get_pixmap(dpi=110)
+    try:
+        assert pdfs.mupdf_store_bytes() >= 800 * 800  # the decoded picture, with no document left to use it
+    finally:
+        pymupdf.TOOLS.store_shrink(100)
+
+
+def test_a_checked_document_leaves_nothing_in_mupdfs_store(monkeypatch):
+    """Each big upload used to leave its decoded pictures behind; at 512 MB a dozen of them
+    got the server killed. The store must be empty before each page and after the document."""
+    at_page_start: list[int] = []
+    after_ocr: list[int] = []
+    real_tokens, real_read = engine.build_tokens, engine.read_candidate
+
+    def tokens(page):
+        at_page_start.append(pdfs.mupdf_store_bytes())
+        return real_tokens(page)
+
+    def read(page, cand, budget):
+        out = real_read(page, cand, budget)
+        after_ocr.append(pdfs.mupdf_store_bytes())
+        return out
+
+    monkeypatch.setattr(engine, "build_tokens", tokens)
+    monkeypatch.setattr(engine, "read_candidate", read)
+    pymupdf.TOOLS.store_shrink(100)
+    report = verify_pdf(pdfs.build_picture_pages(pages=3))
+    assert len(report.pages) == 3 and len(report.fields) == 3
+    assert len(after_ocr) == 3 and min(after_ocr) > 0  # each page did put something in the store
+    assert at_page_start == [0, 0, 0]  # and the page before it had been cleared away
+    assert pdfs.mupdf_store_bytes() == 0
+
+
+def test_a_failed_check_leaves_nothing_in_mupdfs_store(monkeypatch):
+    def fail_after_reading(page, cand, budget):
+        layer2.read_candidate(page, cand, budget)
+        raise RuntimeError("the check broke after a page was drawn")
+
+    monkeypatch.setattr(engine, "read_candidate", fail_after_reading)
+    pymupdf.TOOLS.store_shrink(100)
+    with pytest.raises(RuntimeError):
+        verify_pdf(pdfs.build_picture_pages())
+    assert pdfs.mupdf_store_bytes() == 0
+
+
+def test_render_page_png_leaves_nothing_in_mupdfs_store():
+    pymupdf.TOOLS.store_shrink(100)
+    assert render_page_png(pdfs.build_picture_pages(), 0).startswith(b"\x89PNG")
+    assert pdfs.mupdf_store_bytes() == 0
+
+
+@pytest.mark.parametrize("what", pdfs.MUPDF_GIVES_UP)
+def test_a_pdf_mupdf_gives_up_on_is_reported_as_unreadable(what):
+    """These files open and then fail inside MuPDF. Callers get the error they can show
+    someone, not MuPDF's own, and the store is left empty."""
+    with pytest.raises(NotAPDF, match="could not be read") as raised:
+        verify_pdf(pdfs.MUPDF_GIVES_UP[what])
+    assert render.is_mupdf_error(raised.value.__cause__)
+    assert pdfs.mupdf_store_bytes() == 0
+    assert verify_pdf(pdfs.raw_pdf()).verdict == Verdict.PASS  # the same file with nothing wrong in it
+
+
+@pytest.mark.parametrize("bug", [KeyError("kind"), RuntimeError("a bug of ours"), RuntimeError("barcode=5: not MuPDF's")])
+def test_a_bug_in_the_engine_is_not_reported_as_a_bad_pdf(monkeypatch, bug):
+    def broken(page):
+        raise bug
+
+    monkeypatch.setattr(engine, "build_tokens", broken)
+    with pytest.raises(type(bug)) as raised:
+        verify_pdf(pdfs.build(pdfs.clean))
+    assert raised.value is bug and not render.is_mupdf_error(bug)
 
 
 def test_not_a_pdf(tmp_path):
