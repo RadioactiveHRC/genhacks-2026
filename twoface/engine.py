@@ -29,9 +29,10 @@ from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
                                   reread, require_tesseract)
+from .override_text import check_overrides
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
-from .schema import FieldResult, Finding, PageInfo, Report
+from .schema import FieldResult, Finding, PageInfo, Report, Verdict
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
 
@@ -205,6 +206,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         pages: list[PageInfo] = []
         fields: list[FieldResult] = []
         findings: list[Finding] = []
+        override_numbers: list[str] = []  # only in /ActualText, and not seen on the page
         ocr_errors = 0  # fields where Tesseract was missing or crashed
         for page in doc:  # lazily loads one page at a time
             r = page.rect
@@ -239,6 +241,9 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                 over_image = _over_image(cand.token.bbox, images)
                 page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
                                                    ocr, vision, over_image=over_image))
+            t = time.perf_counter()
+            override_numbers += check_overrides(page, page_fields, run_ocr)
+            timings["layer1"] += (time.perf_counter() - t) * 1000
             # Report boxes in the displayed page's coordinates, so a UI overlay lines up.
             if page.rotation:
                 for f in page_fields:
@@ -252,6 +257,13 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
         verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
+        if override_numbers and verdict == Verdict.PASS:
+            # Whatever words stand before them: the file wrote those too, so a label that sounds
+            # unimportant is no reason to let the number through.
+            verdict, risk = Verdict.REVIEW, max(risk, 60)
+            summary = (f"REVIEW: the text an agent reads holds {override_numbers[0]}"
+                       f"{f' and {len(override_numbers) - 1} more' if len(override_numbers) > 1 else ''}, "
+                       "put there by /ActualText. The characters drawn on the page do not say it.")
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",
