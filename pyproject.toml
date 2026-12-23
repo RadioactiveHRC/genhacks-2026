@@ -2,7 +2,7 @@
 name = "twoface"
 version = "0.1.0"
 description = "Catch financial PDFs where the numbers an AI agent reads differ from what humans see."
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "MIT" }
 
 [tool.setuptools]
