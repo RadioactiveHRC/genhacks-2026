@@ -8,6 +8,7 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 
 * its page object cannot be loaded;
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
+* an XObject it names is one MuPDF skips: neither a picture nor a form it draws;
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
 * MuPDF says it gave up on the rest of a content stream;
 * a font it names, or a part of one, cannot be loaded or does not decode;
