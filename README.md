@@ -27,7 +27,7 @@ Every number here comes from [`eval/results/report.md`](eval/results/report.md),
 | What we measured | Result | 95% CI |
 |---|---|---|
 | Attacks blocked (72 docs: 8 hiding techniques × 3 doc types × 3) | **100%** (72/72) | 95–100% |
-| False alarms on **held-out real PDFs** (31 docs from repos we never tuned on) | **0%** (0/31) | 0–11% |
+| False alarms on **held-out real PDFs** (31 docs from repos we never tuned on; 30 different files) | **0%** (0/31) | 0–11% |
 | False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 1.8% (2/110, both REVIEW; **0 blocked**) | — |
 | Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
 | Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
@@ -133,7 +133,7 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 Other honest notes:
 - Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
 - Layer 3 was not used in the benchmark, because no API key was configured.
-- We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning.
+- We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning. Together that is 81 real public PDFs but 73 different files (30 different among the 31 held out), because some are listed more than once, for example by two different projects.
 
 ## Repo map
 | Path | What |

@@ -51,8 +51,10 @@ Errors (bad path, not a PDF, too large) come back as `{"error": "..."}`.
 
 Two calls at once take turns: the engine checks one document at a time (PyMuPDF is not
 thread-safe, and two documents at once do not fit in 512 MB). A turn includes Layer 3's call to
-the vision provider, if one is set: up to 20 s for each call, and the next document waits.
+the vision provider, if one is set: up to 20 s for each call, and the next document waits. A
+provider that lets one call time out is not asked again for that document.
 
-A wrong setting stops the server when it starts: a `TWOFACE_LAYERS` it does not understand, or
-OCR switched on with no `tesseract` program on `PATH`. The reason is on stderr, which an MCP
-client shows in its server log. Started anyway, every call would fail one by one.
+A wrong setting stops the server when it starts: a `TWOFACE_LAYERS` or `TWOFACE_VISION_PROVIDER`
+it does not understand, or OCR switched on with no `tesseract` program on `PATH`. The reason is
+on stderr, which an MCP client shows in its server log. Started anyway, every call would fail
+one by one.

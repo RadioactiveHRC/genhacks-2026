@@ -4,7 +4,7 @@ Each of you runs **one** Claude Code agent on your own laptop, in your own clone
 
 | | **Agent A (Harshil): Engine** | **Agent B (Teammate): Product** |
 |---|---|---|
-| Owns | `twoface/` (except `api.py`), `attacks/`, `eval/`, `mcp_server/`, `tests/engine/` | `web/`, `twoface/api.py`, `agents/`, `Dockerfile`, `data/benign/`, `tests/api/`, `README.md`, `DEVPOST.md` |
+| Owns | `twoface/` (including its command line, `__main__.py`; except `api.py`, `gate.py`, `sandbox.py`), `attacks/`, `eval/`, `mcp_server/`, `tests/engine/` | `web/`, `twoface/api.py`, `twoface/gate.py`, `twoface/sandbox.py`, `agents/`, `Dockerfile`, `data/benign/`, `tests/api/`, `README.md`, `DEVPOST.md` |
 | Read-only | everything else | everything else |
 | Branch prefix | `a/...` (e.g. `a/layer2-ocr`) | `b/...` (e.g. `b/forensic-overlay`) |
 | Produces | `twoface.verify_pdf(path) -> Report` + `eval/results/*.json` | a live URL, a UI that renders a Report, a 3-min video |
@@ -19,8 +19,8 @@ Each of you runs **one** Claude Code agent on your own laptop, in your own clone
 **Agent A:**
 ```
 You are Agent A (Engine) for TwoFace. Read CLAUDE.md, docs/PLAN.md and docs/AGENTS.md.
-You may ONLY edit: twoface/ (not api.py), attacks/, eval/, mcp_server/, tests/engine/, and fixtures/reports/.
-Work on a branch named a/<task>. Never edit web/, agents/, Dockerfile, api.py or README.
+You may ONLY edit: twoface/ (not api.py, gate.py or sandbox.py), attacks/, eval/, mcp_server/, tests/engine/, and fixtures/reports/.
+Work on a branch named a/<task>. Never edit web/, agents/, Dockerfile, api.py, gate.py, sandbox.py or README.
 If you need a change outside your area or to twoface/schema.py, STOP and write the request in docs/HANDOFF.md under "A -> B" instead.
 Today's task: <paste the task from docs/PLAN.md>
 ```
@@ -28,8 +28,8 @@ Today's task: <paste the task from docs/PLAN.md>
 **Agent B:**
 ```
 You are Agent B (Product) for TwoFace. Read CLAUDE.md, docs/PLAN.md and docs/AGENTS.md.
-You may ONLY edit: web/, twoface/api.py, agents/, Dockerfile, data/benign/, tests/api/, README.md, DEVPOST.md.
-Work on a branch named b/<task>. Never edit twoface/ engine files, attacks/, eval/ or mcp_server/.
+You may ONLY edit: web/, twoface/api.py, twoface/gate.py, twoface/sandbox.py, agents/, Dockerfile, data/benign/, tests/api/, README.md, DEVPOST.md.
+Work on a branch named b/<task>. Never edit twoface/ engine files (all but api.py, gate.py and sandbox.py), attacks/, eval/ or mcp_server/.
 Until the engine is merged, build against fixtures/reports/*.json (the api returns these when TWOFACE_MOCK=1).
 If you need something from the engine or a schema change, STOP and write it in docs/HANDOFF.md under "B -> A".
 Today's task: <paste the task from docs/PLAN.md>
