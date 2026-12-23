@@ -38,6 +38,16 @@ def _lost(value: "mupdf.PdfObj") -> bool:
     return bool(mupdf.pdf_is_indirect(value)) and not mupdf.pdf_is_dict(value)
 
 
+def _first_visit(value: "mupdf.PdfObj", seen: set[int]) -> bool:
+    """False for an object already walked. One that is written inline has no number to go by."""
+    number = mupdf.pdf_to_num(value)
+    if number in seen:
+        return False
+    if number:
+        seen.add(number)
+    return True
+
+
 class PageReading:
     """The checks for one document. A stream that several pages use is decoded once."""
 
@@ -100,36 +110,35 @@ class PageReading:
         seen: set[int] = set()
         while todo:
             resources = todo.pop()
-            xobjects = mupdf.pdf_dict_gets(resources, "XObject")
-            if _lost(resources) or _lost(xobjects) or not self._fonts(resources):
+            if _lost(resources):
                 return False
-            # XObjects that many forms share are walked once.
-            shared = mupdf.pdf_to_num(xobjects) or mupdf.pdf_to_num(resources)
-            if shared:
-                if shared in seen:
-                    continue
-                seen.add(shared)
+            # A dictionary that many forms share is walked once, not once for each of them.
+            if not _first_visit(resources, seen):
+                continue
+            fonts, xobjects = mupdf.pdf_dict_gets(resources, "Font"), mupdf.pdf_dict_gets(resources, "XObject")
+            if _lost(fonts) or _lost(xobjects):
+                return False
+            if _first_visit(fonts, seen) and not self._fonts(fonts):
+                return False
+            if not _first_visit(xobjects, seen):
+                continue
             for i in range(mupdf.pdf_dict_len(xobjects)):
                 xobject = mupdf.pdf_dict_get_val(xobjects, i)
                 if not mupdf.pdf_is_stream(xobject):
                     if mupdf.pdf_is_indirect(xobject) or not mupdf.pdf_is_null(xobject):
                         return False  # an XObject is a stream; what this one holds is unknown
                     continue
-                number = mupdf.pdf_to_num(xobject)
-                if number in seen:
+                if not _first_visit(xobject, seen):
                     continue
-                seen.add(number)
+                number = mupdf.pdf_to_num(xobject)
                 if mupdf.pdf_to_name(mupdf.pdf_dict_gets(xobject, "Subtype")) == "Form":
                     if not self._decodes(number):
                         return False
                     todo.append(mupdf.pdf_dict_gets(xobject, "Resources"))
         return True
 
-    def _fonts(self, resources: "mupdf.PdfObj") -> bool:
+    def _fonts(self, fonts: "mupdf.PdfObj") -> bool:
         """MuPDF drops or garbles the text of a font it cannot load, and says nothing."""
-        fonts = mupdf.pdf_dict_gets(resources, "Font")
-        if _lost(fonts):
-            return False
         for i in range(mupdf.pdf_dict_len(fonts)):
             font = mupdf.pdf_dict_get_val(fonts, i)
             if _lost(font):
