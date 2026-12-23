@@ -199,6 +199,23 @@ def test_a_font_that_cannot_be_loaded(part):
     assert_not_passed(broken)
 
 
+@pytest.mark.parametrize("key", ["FontDescriptor", "FontFile2"])
+def test_a_font_program_that_cannot_be_loaded(tmp_path, key):
+    """The attack draws $2,400 through a font of its own while the text says $9,400. Without the
+    font MuPDF draws the text with a stand-in, sees $9,400, and the two seem to agree."""
+    data = pdfs.build_remap(tmp_path)
+    assert verify_pdf(data).verdict == Verdict.BLOCK
+    with pymupdf.open(stream=data, filetype="pdf") as made:
+        font = next(f[0] for f in made[0].get_fonts() if "Remap" in f[3] or "DejaVu" in f[3])
+        number = int(made.xref_get_key(font, "FontDescriptor")[1].split()[0])
+        if key == "FontFile2":
+            number = int(made.xref_get_key(number, key)[1].split()[0])
+    broken = break_header(data, number)
+    assert "$9,400.00" in extract_text(broken)[0]
+    report = verify_pdf(broken)
+    assert report.verdict != Verdict.PASS and unread(1) in report.summary, report.summary
+
+
 def test_a_damaged_character_map():
     data, objects = composite_font_page()
     at = data.index(b"stream", data.index(b"\n%d 0 obj" % objects["character map"])) + 20

@@ -10,7 +10,7 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
 * MuPDF says it gave up on the rest of a content stream;
-* a font it names lacks a part that turns its codes into characters;
+* a font it names, or a part of one, cannot be loaded or does not decode;
 * the file holds more pages than it says it has, so MuPDF never loads the others.
 """
 
@@ -31,6 +31,11 @@ _GAVE_UP = "ignoring rest of page"
 # A wrong /Length is common in honest files and loses nothing: MuPDF reads on to "endstream".
 # A stream that really is cut short also fails in its decoder, which warns separately.
 _WRONG_LENGTH = "PDF stream Length incorrect"
+
+
+# What a font is made of: how its codes become characters, and the program that draws them.
+_FONT_PARTS = ("Encoding", "ToUnicode", "DescendantFonts", "CIDToGIDMap", "FontDescriptor",
+               "FontFile", "FontFile2", "FontFile3")
 
 
 def _lost(value: "mupdf.PdfObj") -> bool:
@@ -138,21 +143,28 @@ class PageReading:
         return True
 
     def _fonts(self, fonts: "mupdf.PdfObj") -> bool:
-        """MuPDF drops or garbles the text of a font it cannot load, and says nothing."""
-        for i in range(mupdf.pdf_dict_len(fonts)):
-            font = mupdf.pdf_dict_get_val(fonts, i)
+        """MuPDF does not say when it cannot load part of a font. It drops or garbles the text,
+        or draws it with a stand-in font, which shows what the text layer says and not what the
+        file's own font draws."""
+        todo = [mupdf.pdf_dict_get_val(fonts, i) for i in range(mupdf.pdf_dict_len(fonts))]
+        seen: set[int] = set()
+        while todo:
+            font = todo.pop()  # a font, one of its descendants, or a descriptor of either
             if _lost(font):
                 return False
-            for key in ("Encoding", "ToUnicode", "DescendantFonts"):
-                value = mupdf.pdf_dict_gets(font, key)
-                if mupdf.pdf_is_indirect(value) and mupdf.pdf_is_null(value):
+            if not _first_visit(font, seen):
+                continue
+            for key in _FONT_PARTS:
+                part = mupdf.pdf_dict_gets(font, key)
+                if mupdf.pdf_is_indirect(part) and mupdf.pdf_is_null(part):
+                    return False
+                if mupdf.pdf_is_stream(part) and not self._decodes(mupdf.pdf_to_num(part)):
                     return False
             descendants = mupdf.pdf_dict_gets(font, "DescendantFonts")
-            if any(_lost(mupdf.pdf_array_get(descendants, j)) for j in range(mupdf.pdf_array_len(descendants))):
-                return False
-            to_unicode = mupdf.pdf_dict_gets(font, "ToUnicode")
-            if mupdf.pdf_is_stream(to_unicode) and not self._decodes(mupdf.pdf_to_num(to_unicode)):
-                return False
+            todo += [mupdf.pdf_array_get(descendants, i) for i in range(mupdf.pdf_array_len(descendants))]
+            descriptor = mupdf.pdf_dict_gets(font, "FontDescriptor")
+            if mupdf.pdf_is_dict(descriptor):
+                todo.append(descriptor)
         return True
 
     def _decodes(self, number: int) -> bool:
