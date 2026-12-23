@@ -17,6 +17,7 @@ import io
 import os
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -46,6 +47,12 @@ MAX_OCR_PIXELS = 25_000_000   # pixels handed to Tesseract per document
 TESSERACT_TIMEOUT = 20        # seconds for one run. A backstop only: a normal run takes about 0.05 s.
                               # A run that reaches it ends OCR for the document, like a spent budget.
 NOT_CHECKED = "Not compared with the page: TwoFace had already done as much checking as it does for one document."
+# Tesseract was missing or crashed on this number, on the first look or part-way through the
+# second. The comparison was not finished, so the field is REVIEW, never a mismatch.
+OCR_FAILED = "OCR failed while reading this number, so the comparison with the page was not finished."
+# OCR is switched off (TWOFACE_LAYERS). It starts like NOT_CHECKED on purpose: the web app
+# prints "not compared" for a field whose evidence starts with these words.
+OCR_OFF = "Not compared with the page: OCR is switched off."
 RULE_MEAN = 80        # a pixel column/row this dark on average is a table rule, not a digit
 _WHITELIST = {
     "amount": "0123456789$,.-()",
@@ -66,18 +73,44 @@ def _keep_tesseract_temp_files_findable() -> None:
     SHELL, TERM and USER). Tesseract then looked in the wrong folder and every crop came back
     unreadable. /private/tmp is the same folder under a name Leptonica leaves alone.
     """
+    global _our_temp_folder
     if sys.platform != "darwin":
         return
-    unset = tempfile.tempdir is None
-    tmp = tempfile.gettempdir()
-    if tmp == "/tmp" or tmp.startswith("/tmp/"):  # the only paths Leptonica rewrites
-        tempfile.tempdir = os.path.realpath(tmp)
-    elif unset:
-        # gettempdir() remembers its answer. Nothing needed changing, so forget it again: a
-        # program that sets TMPDIR after importing twoface is still obeyed.
-        tempfile.tempdir = None
+
+    def rewritten(folder: str) -> bool:  # the only paths Leptonica rewrites
+        return folder == "/tmp" or folder.startswith("/tmp/")
+
+    with _temp_folder_lock:
+        current = tempfile.tempdir
+        try:
+            if current is not None:
+                folder = os.fsdecode(current)  # a program may store bytes or a Path there
+                if folder != _our_temp_folder:
+                    # The program's own choice. Fix it if Leptonica would rewrite it, and never
+                    # treat it as ours afterwards, even if we once chose the same folder.
+                    if rewritten(folder):
+                        tempfile.tempdir = os.path.realpath(folder)
+                    _our_temp_folder = None
+                    return
+            # Unset, or our own earlier choice: where would Python put temp files now? Worked
+            # out without touching tempfile.tempdir, which other threads are reading.
+            default = tempfile._get_default_tempdir()
+        except (OSError, TypeError, ValueError):
+            return  # no usable temp folder, or a value nobody can read: OCR reports it field by field
+        wanted = os.path.realpath(default) if rewritten(default) else default
+        if current is None and wanted == default:
+            return  # nothing to fix: leave it undecided, so a TMPDIR set later is still obeyed
+        # tempfile.tempdir only ever goes from one usable folder to another, in one assignment:
+        # to the fixed path, or, when TMPDIR has changed since our choice, to the new folder.
+        if current != wanted:
+            tempfile.tempdir = wanted
+        _our_temp_folder = wanted
 
 
+# Called when twoface is imported and again before each document's OCR (engine.verify_pdf):
+# TMPDIR can change in between, and a later "/tmp" would otherwise leave every crop unreadable.
+_our_temp_folder: Optional[str] = None  # the folder chosen here, to tell it from the program's own choice
+_temp_folder_lock = threading.Lock()
 _keep_tesseract_temp_files_findable()
 
 
@@ -432,9 +465,11 @@ def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult, budget: Opti
     except OcrBudgetSpent:
         return not_checked()
     except Exception:
-        # Tesseract crashed part-way through the second look. The first reading stands as it
-        # was, unconfirmed, and the engine must hear about the failure: without it, a number
-        # under a minor label went through as PASS.
+        # Tesseract crashed part-way through the second look, the one that clears an honest
+        # number of a first misreading. Say so: reconcile then makes the field REVIEW, with the
+        # first reading as an unconfirmed one, and the engine counts the failure. Without the
+        # flag a number under a minor label went through as PASS, and a first misreading of
+        # an honest scan stood as a mismatch.
         first.error = True
     first.alt_values = alts
     return first

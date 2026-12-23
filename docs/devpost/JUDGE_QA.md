@@ -30,14 +30,14 @@ It is 72 of 72 on attacks we generated ourselves, with a 95% confidence interval
 It runs in Docker with 512 MB of memory. On every pull request, CI starts that container, sends it hostile uploads and a burst of requests on a cold start, and checks that it is not killed for memory. In our benchmark run the median was 1.8 s per page and peak memory was 341 MB. Those two numbers are from the benchmark, not from the deployed site.
 
 **Q: What if a document is built to be expensive to check?**
-One document gets a fixed amount of OCR: 600 Tesseract runs or 25 million pixels. Past that, the numbers that were not compared are marked, the verdict is REVIEW and never PASS, and only values the page confirmed are passed on as safe. Uploads are capped at 5 MB and 5 pages. What is not there yet: a time limit around one whole check, so a slow document still makes the next upload wait.
+One document gets a fixed amount of OCR: 600 Tesseract runs or 25 million pixels. Past that, the numbers that were not compared are marked, the verdict is REVIEW and never PASS, and only values the page confirmed are passed on as safe. Uploads are capped at 5 MB and 5 pages. In the Docker image each upload is also checked in a child process that is killed past 300 MB or 60 seconds, and the upload then gets a 422 that says why. What is left: uploads are checked one at a time, so a slow document can still make the next one wait, for up to that minute.
 
 **Q: How do I use it?**
 Python call, `@guard` decorator, REST endpoint, MCP tool (Claude Desktop / Claude Code), or the `python -m twoface` command line, whose exit code can gate a CI job.
 
 ## Honesty
 **Q: What doesn't it do?**
-Field recovery is 91.4%, not 100%. For 8 of 93 tampered fields (5 tiny-text, 3 off-page) we can show that a hidden value exists but cannot read the visible one. Severely degraded scans get REVIEW instead of a guess. We haven't yet run PhantomLint or Seenline head-to-head on our corpus.
+Field recovery is 91.4%, not 100%. For 8 of 93 tampered fields (5 tiny-text, 3 off-page) we can show that a hidden value exists but do not get the visible one right: behind microscopic text OCR reads only a piece of the printed number, and off the page there is nothing to read. Those documents are still blocked. Severely degraded scans get REVIEW instead of a guess. We haven't yet run PhantomLint or Seenline head-to-head on our corpus.
 
 **Q: What AI did you use?**
 We built it with Claude Code (Anthropic), listed on the project page as the rules require. Two optional features can call the Gemini, OpenAI or Anthropic API when a key is set: the Layer 3 tiebreaker and an LLM mode for the demo agents. Both were off for every number here. All attack documents are synthetic. The real harmless PDFs are public test files, credited in `data/benign*/SOURCES.md`.
