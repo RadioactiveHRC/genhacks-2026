@@ -35,3 +35,35 @@ def test_the_childs_peak_does_not_carry_what_its_caller_has_held():
     usage: dict = {}
     sandbox.run("ping", b"", sandbox.Limits(memory_mb=sandbox.MAX_MB), usage=usage)
     assert usage["peak"] < 300 * MIB
+
+
+# --------------------------------------------------------------------------- the /proc reader
+
+
+def fake_proc(root, processes) -> None:
+    """A /proc folder from (pid, its statm, {thread: the pids it started})."""
+    for pid, statm, threads in processes:
+        (root / str(pid) / "task").mkdir(parents=True)
+        (root / str(pid) / "statm").write_text(statm)
+        for thread, children in threads.items():
+            (root / str(pid) / "task" / thread).mkdir()
+            (root / str(pid) / "task" / thread / "children").write_text(children)
+
+
+def test_a_process_still_in_its_parents_memory_is_counted_once(tmp_path, monkeypatch):
+    """Right after vfork the new process shows its parent's memory, field for field."""
+    fake_proc(tmp_path, [(10, "900 100 5 1 0 50 0\n", {"10": "11 12"}),
+                         (11, "900 100 5 1 0 50 0\n", {}),   # not its own program yet
+                         (12, "900 100 5 1 0 60 0\n", {})])  # the same size, but its own memory
+    assert sandbox.tree_rss(str(tmp_path), 10, 4096) == (100 + 100) * 4096
+    real, reads = sandbox._statm, []
+
+    def growing(folder: str) -> bytes:
+        """Process 10 grows after it was first read, and before it starts process 11."""
+        if os.path.basename(folder) == "10":
+            reads.append(folder)
+            return b"900 100 5 1 0 50 0\n" if len(reads) == 1 else b"950 130 5 1 0 80 0\n"
+        return b"950 130 5 1 0 80 0\n" if os.path.basename(folder) == "11" else real(folder)
+
+    monkeypatch.setattr(sandbox, "_statm", growing)
+    assert sandbox.tree_rss(str(tmp_path), 10, 4096) == (100 + 100) * 4096

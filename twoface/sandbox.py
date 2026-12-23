@@ -113,21 +113,36 @@ def from_env() -> Optional[Limits]:
 # --------------------------------------------------------------------------- measuring
 
 
+def _statm(folder: str) -> bytes:
+    """What `folder`/statm says, or b"" for a process that is gone."""
+    try:
+        with open(os.path.join(folder, "statm"), "rb") as fh:
+            return fh.read()
+    except OSError:
+        return b""
+
+
 def tree_rss(proc_root: str, pid: int, page_size: int) -> int:
     """Resident memory, in bytes, of `pid` and of every process it started (Tesseract, say),
-    read from a /proc folder. A process that is gone between listing and reading counts as 0."""
-    total, seen, waiting = 0, set(), [pid]
+    read from a /proc folder. A process that is gone between listing and reading counts as 0.
+
+    A process that was just started runs in its parent's memory until it has loaded its own
+    program (CPython uses vfork), and its statm is then its parent's. Counted as well, the
+    child would count twice for that moment: about 167 MB twice is over the limit, and a page
+    with many amounts starts hundreds of Tesseracts.
+    """
+    total, seen, waiting = 0, set(), [(pid, "", b"")]  # (process, its parent's folder, the parent's statm)
     while waiting:
-        current = waiting.pop()
+        current, parent, before = waiting.pop()
         if current in seen:
             continue
         seen.add(current)
         folder = os.path.join(proc_root, str(current))
-        try:
-            with open(os.path.join(folder, "statm"), "rb") as fh:
-                total += int(fh.read().split()[1]) * page_size  # the second field: resident pages
-        except (OSError, ValueError, IndexError):
-            pass
+        statm = _statm(folder)
+        # The parent is read again: it may have grown between its first reading and the start.
+        if not (parent and statm in (before, _statm(parent))):
+            with suppress(ValueError, IndexError):
+                total += int(statm.split()[1]) * page_size  # the second field: resident pages
         try:
             threads = os.listdir(os.path.join(folder, "task"))
         except OSError:
@@ -135,7 +150,7 @@ def tree_rss(proc_root: str, pid: int, page_size: int) -> int:
         for thread in threads:  # each thread lists the processes that it started
             try:
                 with open(os.path.join(folder, "task", thread, "children"), "rb") as fh:
-                    waiting.extend(int(child) for child in fh.read().split())
+                    waiting.extend((int(child), folder, statm) for child in fh.read().split())
             except (OSError, ValueError):
                 pass
     return total
