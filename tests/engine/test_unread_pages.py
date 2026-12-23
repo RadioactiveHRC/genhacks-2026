@@ -163,6 +163,19 @@ def test_a_page_mupdf_gives_up_on():
     assert (fewer.verdict, len(fewer.fields)) == (Verdict.PASS, 1)
 
 
+def test_a_page_the_file_does_not_count():
+    """MuPDF goes by /Count and never loads page 2; pypdf walks the page tree and reads it."""
+    data = two_pages().replace(b"/Count 2", b"/Count 1")
+    assert "$9,000.00" in extract_text(data)[1]
+    report = assert_not_passed(data, page=2)
+    assert len(report.pages) == 1
+
+
+def test_a_page_tree_too_big_to_walk_is_not_called_read(monkeypatch):
+    monkeypatch.setattr(page_reading, "MAX_PAGE_TREE_NODES", 2)
+    assert_not_passed(two_pages(), page=3)
+
+
 @pytest.mark.parametrize("data", [
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 10>>"),
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 99>>"),

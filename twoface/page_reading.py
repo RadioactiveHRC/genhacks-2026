@@ -9,7 +9,8 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 * its page object cannot be loaded;
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
-* MuPDF says it gave up on the rest of a content stream.
+* MuPDF says it gave up on the rest of a content stream;
+* the file holds more pages than it says it has, so MuPDF never loads the others.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from .render import is_mupdf_error
 # How much all the content streams of one document may decode to. A flate stream can grow a
 # thousandfold, and a form that nothing draws is decoded here and nowhere else.
 MAX_DECODED_BYTES = 256 * 1024 * 1024
+MAX_PAGE_TREE_NODES = 10_000  # a document of 5 pages has a handful
 
 # MuPDF has no other sign of giving up than its own warning.
 _GAVE_UP = "ignoring rest of page"
@@ -58,6 +60,27 @@ class PageReading:
             if is_mupdf_error(exc):  # MuPDF gives up on a broken object the first time it meets it
                 return False
             raise
+
+    def uncounted_pages(self, counted: int) -> int:
+        """How many pages the page tree holds beyond the `counted` ones MuPDF goes by. MuPDF
+        believes the tree's /Count; other readers walk /Kids and find every page."""
+        root = mupdf.pdf_dict_gets(mupdf.pdf_trailer(self._pdf), "Root")
+        todo, walked, leaves, met = [mupdf.pdf_dict_gets(root, "Pages")], set(), set(), 1
+        while todo:
+            node = todo.pop()
+            number = mupdf.pdf_to_num(node)
+            kids = mupdf.pdf_dict_gets(node, "Kids")
+            if mupdf.pdf_is_array(kids):
+                if number in walked:  # a tree that loops is walked once
+                    continue
+                walked.add(number)
+                met += mupdf.pdf_array_len(kids)
+                if met > MAX_PAGE_TREE_NODES:
+                    return max(1, len(leaves) - counted)  # cannot tell, so do not call it all read
+                todo += [mupdf.pdf_array_get(kids, i) for i in range(mupdf.pdf_array_len(kids))]
+            elif mupdf.pdf_is_dict(node) and mupdf.pdf_to_name(mupdf.pdf_dict_gets(node, "Type")) != "Pages":
+                leaves.add(number)
+        return max(0, len(leaves) - counted)
 
     def _contents(self, page_obj: "mupdf.PdfObj") -> bool:
         contents = mupdf.pdf_dict_gets(page_obj, "Contents")
