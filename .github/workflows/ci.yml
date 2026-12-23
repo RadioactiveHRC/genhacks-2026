@@ -48,6 +48,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build the image (the Dockerfile Deployxa uses)
         run: docker build -t twoface .
+      - name: The website's own tests, on the Node that builds the site
+        run: |
+          docker build --target web -t twoface-web .
+          docker run --rm twoface-web npm test
       - name: The image holds exactly the versions constraints.txt pins
         run: |
           docker run --rm twoface pip freeze --all > freeze.txt
