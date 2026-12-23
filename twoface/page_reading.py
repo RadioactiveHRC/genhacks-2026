@@ -27,8 +27,9 @@ from .render import is_mupdf_error
 MAX_DECODED_BYTES = 256 * 1024 * 1024
 MAX_PAGE_TREE_NODES = 10_000  # entries; a document of 5 pages has a handful
 
-# MuPDF has no other sign of giving up than its own warning.
-_GAVE_UP = "ignoring rest of page"
+# MuPDF's warnings are the only sign that it gave up on the rest of a content stream: after too
+# many syntax errors, or after a picture written inline whose length took it past the text.
+_GAVE_UP = ("ignoring rest of page", "syntax error after inline image")
 # A wrong /Length is common in honest files and loses nothing: MuPDF reads on to "endstream".
 # A stream that really is cut short also fails in its decoder, which warns separately.
 _WRONG_LENGTH = "PDF stream Length incorrect"
@@ -78,7 +79,8 @@ class PageReading:
 
     def complete(self, page: "pymupdf.Page") -> bool:
         """Call after the page's text has been read. False: some of the page was not read."""
-        if _GAVE_UP in pymupdf.TOOLS.mupdf_warnings():
+        warnings = pymupdf.TOOLS.mupdf_warnings()
+        if any(sign in warnings for sign in _GAVE_UP):
             return False
         try:
             obj = mupdf.pdf_lookup_page_obj(self._pdf, page.number)
@@ -177,11 +179,17 @@ class PageReading:
                     continue
                 if not _first_visit(xobject, seen):
                     continue
-                number = mupdf.pdf_to_num(xobject)
-                if mupdf.pdf_to_name(mupdf.pdf_dict_gets(xobject, "Subtype")) == "Form":
-                    if not self._decodes(number):
-                        return False
-                    todo.append(mupdf.pdf_dict_gets(xobject, "Resources"))
+                kind = mupdf.pdf_to_name(mupdf.pdf_dict_gets(xobject, "Subtype"))
+                if kind == "Image":
+                    continue
+                # MuPDF draws pictures and forms, and skips anything else without its text; a form
+                # with a /Subtype2 is what that says. pypdf reads all of them but the pictures.
+                second = mupdf.pdf_to_name(mupdf.pdf_dict_gets(xobject, "Subtype2"))
+                if kind != "Form" or second not in ("", "Form"):
+                    return False
+                if not self._decodes(mupdf.pdf_to_num(xobject)):
+                    return False
+                todo.append(mupdf.pdf_dict_gets(xobject, "Resources"))
         return True
 
     def _fonts(self, fonts: "mupdf.PdfObj") -> bool:

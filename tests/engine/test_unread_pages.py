@@ -178,6 +178,36 @@ def test_a_form_in_resources_the_page_inherits():
     assert_not_passed(data.replace(old, b" " * len(FONTS) + b"/Contents"))
 
 
+def with_xobject(subtype: bytes) -> bytes:
+    return with_form(stream(text("$9,000.00"), b"/Type/XObject/BBox[0 0 612 792]" + subtype + FONTS))
+
+
+@pytest.mark.parametrize("subtype", [b"/Subtype/Forn", b"/Subtype/PS", b"/Subtype/Form/Subtype2/PS"],
+                         ids=["an unknown subtype", "PostScript", "a form marked PostScript"])
+def test_an_xobject_mupdf_skips(subtype):
+    """MuPDF leaves its text out; pypdf reads the text of every XObject that is not a picture."""
+    data = with_xobject(subtype)
+    assert "$9,000.00" in extract_text(data)[0]
+    assert assert_not_passed(data).fields == []
+
+
+def test_an_xobject_with_no_subtype():
+    assert_not_passed(with_xobject(b""))
+
+
+def inline_image(width: int) -> bytes:
+    """A picture written into the page's content, `width` grey pixels of which three are there."""
+    return b"q BI /W %d /H 1 /BPC 8 /CS /G ID abc EI Q\n" % width + text("$9,000.00")
+
+
+def test_an_inline_image_that_swallows_the_text():
+    data = pdfs.raw_pdf(inline_image(5000))
+    assert "$9,000.00" in extract_text(data)[0]
+    assert assert_not_passed(data).fields == []
+    whole = verify_pdf(pdfs.raw_pdf(inline_image(3)))
+    assert (whole.verdict, len(whole.fields)) == (Verdict.PASS, 1), whole.summary
+
+
 # Written out, not taken from page_reading: a part dropped there must fail here.
 @pytest.mark.parametrize("key", ["Encoding", "ToUnicode", "DescendantFonts", "CIDToGIDMap", "FontDescriptor",
                                  "FontFile", "FontFile2", "FontFile3"])
