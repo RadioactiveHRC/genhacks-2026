@@ -112,6 +112,8 @@ python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
 python -m eval.run_eval --split all --ablation   # rewrites eval/results/; check `git diff` before committing
 ```
 
+**Upload sandbox.** The Docker image checks each uploaded PDF in a child process that is killed when it takes too much memory or time, or answers with too much: a few KB of PDF can otherwise take the whole server down. Settings: `TWOFACE_SANDBOX` (1 = on; off outside Docker), `TWOFACE_SANDBOX_MB` (260) and `TWOFACE_SANDBOX_SECONDS` (60); see [docs/API.md](docs/API.md). It limits what one upload can cost. It is not a defence against a bug in MuPDF that lets a file run code, and a slow file can still hold the upload queue for up to the time limit.
+
 ## Prior work and how TwoFace differs
 | Work | Focus | What TwoFace adds |
 |---|---|---|
