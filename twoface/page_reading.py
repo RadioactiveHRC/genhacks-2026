@@ -1,0 +1,113 @@
+"""Which pages the engine could not read completely.
+
+MuPDF is forgiving. A page object it cannot load becomes an empty page, a content stream that
+is missing or damaged becomes less text, and after 100 syntax errors it ignores the rest of a
+page. It carries on each time, so the engine found nothing wrong with text it had never seen,
+while the agent's reader could still read it, and the answer was PASS. What the engine could
+not check is never PASS (verdict.py), so a page is "not read" when:
+
+* its page object cannot be loaded;
+* an entry of its /Contents, or an XObject it names, does not lead to a stream;
+* one of its content streams (Form XObjects included) does not decode cleanly to its end.
+"""
+
+from __future__ import annotations
+
+import pymupdf
+from pymupdf import mupdf
+
+from .render import is_mupdf_error
+
+# How much all the content streams of one document may decode to. A flate stream can grow a
+# thousandfold, and a form that nothing draws is decoded here and nowhere else.
+MAX_DECODED_BYTES = 256 * 1024 * 1024
+
+# A wrong /Length is common in honest files and loses nothing: MuPDF reads on to "endstream".
+# A stream that really is cut short also fails in its decoder, which warns separately.
+_WRONG_LENGTH = "PDF stream Length incorrect"
+
+
+def _lost(value: "mupdf.PdfObj") -> bool:
+    """A reference that should lead to a dictionary and leads to nothing."""
+    return bool(mupdf.pdf_is_indirect(value)) and not mupdf.pdf_is_dict(value)
+
+
+class PageReading:
+    """The checks for one document. A stream that several pages use is decoded once."""
+
+    def __init__(self, doc: "pymupdf.Document") -> None:
+        self._pdf = mupdf.pdf_document_from_fz_document(doc.this)
+        self._decoded: dict[int, bool] = {}
+        self._left = MAX_DECODED_BYTES
+
+    def complete(self, page: "pymupdf.Page") -> bool:
+        """False: some of the page was not read."""
+        try:
+            obj = mupdf.pdf_lookup_page_obj(self._pdf, page.number)
+            return bool(mupdf.pdf_is_dict(obj)) and self._contents(obj) and self._xobjects(obj)
+        except Exception as exc:
+            if is_mupdf_error(exc):  # MuPDF gives up on a broken object the first time it meets it
+                return False
+            raise
+
+    def _contents(self, page_obj: "mupdf.PdfObj") -> bool:
+        contents = mupdf.pdf_dict_gets(page_obj, "Contents")
+        if mupdf.pdf_is_array(contents):
+            entries = (mupdf.pdf_array_get(contents, i) for i in range(mupdf.pdf_array_len(contents)))
+        elif not contents.m_internal or (not mupdf.pdf_is_indirect(contents) and mupdf.pdf_is_null(contents)):
+            entries = []  # no /Contents: a page that really is blank
+        else:
+            entries = [contents]
+        return all(mupdf.pdf_is_stream(e) and self._decodes(mupdf.pdf_to_num(e)) for e in entries)
+
+    def _xobjects(self, page_obj: "mupdf.PdfObj") -> bool:
+        """The page's XObjects, and theirs: a form is a content stream of its own, with text."""
+        todo = [mupdf.pdf_dict_get_inheritable(page_obj, pymupdf.PDF_NAME("Resources"))]
+        seen: set[int] = set()
+        while todo:
+            resources = todo.pop()
+            xobjects = mupdf.pdf_dict_gets(resources, "XObject")
+            if _lost(resources) or _lost(xobjects):
+                return False
+            # One dictionary shared by many forms is walked once.
+            shared = mupdf.pdf_to_num(xobjects) or mupdf.pdf_to_num(resources)
+            if shared:
+                if shared in seen:
+                    continue
+                seen.add(shared)
+            for i in range(mupdf.pdf_dict_len(xobjects)):
+                xobject = mupdf.pdf_dict_get_val(xobjects, i)
+                if not mupdf.pdf_is_stream(xobject):
+                    if mupdf.pdf_is_indirect(xobject) or not mupdf.pdf_is_null(xobject):
+                        return False  # an XObject is a stream; what this one holds is unknown
+                    continue
+                number = mupdf.pdf_to_num(xobject)
+                if number in seen:
+                    continue
+                seen.add(number)
+                if mupdf.pdf_to_name(mupdf.pdf_dict_gets(xobject, "Subtype")) == "Form":
+                    if not self._decodes(number):
+                        return False
+                    todo.append(mupdf.pdf_dict_gets(xobject, "Resources"))
+        return True
+
+    def _decodes(self, number: int) -> bool:
+        if number not in self._decoded:
+            self._decoded[number] = self._decode(number)
+        return self._decoded[number]
+
+    def _decode(self, number: int) -> bool:
+        """Run stream `number` through its filters to the end, a buffer at a time, keeping none
+        of it. MuPDF does not raise for damaged data: it warns and stops early."""
+        pymupdf.TOOLS.mupdf_warnings()
+        stream = mupdf.pdf_open_stream_number(self._pdf, number)
+        while got := mupdf.fz_skip(stream, 1 << 16):
+            self._left -= got
+            if self._left < 0:
+                return False
+        complaints = [line for line in pymupdf.TOOLS.mupdf_warnings().splitlines()
+                      if line != _WRONG_LENGTH and not line.startswith("... repeated")]
+        if not complaints:
+            return True
+        # A stream of no bytes at all has nothing to lose, whatever its filter says about it.
+        return not mupdf.fz_skip(mupdf.pdf_open_raw_stream_number(self._pdf, number), 1)

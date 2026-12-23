@@ -13,6 +13,10 @@ Policy:
   check did not run to the end, whatever the field is called. Such a field is
   REVIEW itself (reconcile.py): a comparison that was not finished is neither
   a mismatch nor "nothing visible".
+- REVIEW if any page was not read completely (page_reading.py): what the engine
+  did not see is what it did not check. The fields of such a page are left out of
+  safe_values, because a page that was only partly drawn confirms nothing: what
+  did not arrive may have painted over what did.
 - PASS   otherwise. A minor field (a line-item unit price, a date) that OCR
   could not confirm is listed in the report but does not change the verdict:
   one unreadable line item is normal in real documents. The summary counts
@@ -34,6 +38,7 @@ act on. With OCR switched off nothing is compared, so nothing is confirmed.
 from __future__ import annotations
 
 import re
+from typing import Sequence
 
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED
 from .schema import FieldResult, FieldStatus, Finding, Verdict
@@ -102,8 +107,40 @@ def _layer1_only(fields: list[FieldResult], findings: list[Finding],
             f"PASS (Layer 1 only): no hiding trick found on {_of_fields(len(fields))}.{tail}", {})
 
 
+def _unread_sentence(pages: Sequence[int]) -> str:
+    numbers = [str(p + 1) for p in pages]
+    if len(numbers) > 5:  # a hostile file can claim thousands: count them, do not list them
+        return f"{len(numbers)} pages of this file could not be read completely, so they were not fully checked."
+    if len(numbers) == 1:
+        return f"Page {numbers[0]} of this file could not be read completely, so it was not fully checked."
+    return (f"Pages {', '.join(numbers[:-1])} and {numbers[-1]} of this file could not be read completely, "
+            "so they were not fully checked.")
+
+
 def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 0, *,
-           ocr_errors: int = 0, ocr_ran: bool = True) -> tuple[Verdict, int, str, dict[str, str]]:
+           ocr_errors: int = 0, ocr_ran: bool = True,
+           unread_pages: Sequence[int] = ()) -> tuple[Verdict, int, str, dict[str, str]]:
+    """The verdict on the fields (_decide_fields), and then on the pages: `unread_pages` are the
+    0-based numbers of the pages that were not read completely. They can turn PASS into REVIEW;
+    a BLOCK stays a BLOCK. Either way the summary names them."""
+    verdict, risk, summary, safe = _decide_fields(fields, findings, unchecked, ocr_errors=ocr_errors,
+                                                  ocr_ran=ocr_ran)
+    if not unread_pages:
+        return verdict, risk, summary, safe
+    note = _unread_sentence(unread_pages)
+    if verdict == Verdict.BLOCK:
+        summary = f"{summary} {note}"
+    else:  # a PASS sentence would contradict the note; a REVIEW sentence still says what it knew
+        more = f" {summary.removeprefix('REVIEW: ')}" if verdict == Verdict.REVIEW else ""
+        verdict, risk, summary = Verdict.REVIEW, max(risk, 60), f"REVIEW: {note}{more}"
+    for f in fields:
+        if f.page in unread_pages:
+            safe.pop(f.name, None)
+    return verdict, risk, summary, safe
+
+
+def _decide_fields(fields: list[FieldResult], findings: list[Finding], unchecked: int, *,
+                   ocr_errors: int, ocr_ran: bool) -> tuple[Verdict, int, str, dict[str, str]]:
     """`unchecked`: how many of `fields` the engine counted as not compared with the page (OCR
     budget spent). The fields say so themselves too (`not_compared`), and the larger number
     counts: losing either signal must not turn "nobody looked" into PASS.

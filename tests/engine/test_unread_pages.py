@@ -1,0 +1,219 @@
+"""A page the engine could not read completely is never PASS.
+
+MuPDF hands back an empty or shortened page for a broken object and carries on. The engine
+then found nothing wrong with what it had not seen, and the agent's reader could still see it.
+Every file here is written by hand or damaged byte by byte when the test runs.
+"""
+
+import zlib
+
+import pymupdf
+import pytest
+
+import pdfs
+from agents.extract import extract_text
+from twoface import page_reading, verify_pdf
+from twoface.schema import FieldResult, FieldStatus, Verdict
+from twoface.verdict import decide
+from twoface.wrapper import TwoFaceBlocked, guard
+
+FONTS = b"/Resources<</Font<</F1 5 0 R>>>>"
+
+
+def text(*amounts: str) -> bytes:
+    return b"".join(b"BT /F1 12 Tf 50 %d Td (Total Due: %s) Tj ET\n" % (700 - 20 * i, a.encode())
+                    for i, a in enumerate(amounts))
+
+
+def stream(body: bytes, extra: bytes = b"") -> bytes:
+    return b"<<" + extra + b"/Length %d>>\nstream\n" % len(body) + body + b"\nendstream"
+
+
+def two_pages() -> bytes:
+    """Page 1 says $5,000.00 (objects 3 and 4), page 2 says $9,000.00 (objects 6 and 7)."""
+    return pdfs.raw_pdf(text("$5,000.00"), pages=b"<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>",
+                        extra={6: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]" + FONTS + b"/Contents 7 0 R>>",
+                               7: stream(text("$9,000.00"))})
+
+
+FORM = b"/Type/XObject/Subtype/Form/BBox[0 0 612 792]"
+
+
+def with_form(form: bytes | None = None, inner: bytes = b"") -> bytes:
+    """A page whose text is all in a Form XObject (object 6), named by the resources in object 7.
+    `inner` is object 8, a form the first one can draw as /In."""
+    form = form or stream(text("$9,000.00"), FORM + FONTS)
+    extra = {6: form, 7: b"<</Font<</F1 5 0 R>>/XObject<</Fm 6 0 R>>>>"} | ({8: inner} if inner else {})
+    data = pdfs.raw_pdf(b"/Fm Do", extra=extra)
+    old = FONTS + b"/Contents"
+    new = b"/Resources 7 0 R".ljust(len(FONTS)) + b"/Contents"  # same length: the xref stays right
+    assert data.count(old) == 1
+    return data.replace(old, new)
+
+
+def break_header(data: bytes, number: int) -> bytes:
+    """Object `number` can no longer be loaded: "N 0 obj" becomes "N 0 xxx"."""
+    old = b"\n%d 0 obj" % number
+    assert data.count(old) == 1
+    return data.replace(old, b"\n%d 0 xxx" % number)
+
+
+def flate_page(spoil) -> bytes:
+    """A page of twelve amounts in a compressed stream, after `spoil` has had the stream."""
+    packed = zlib.compress(text(*(f"${1000 + 137 * i:,}.00" for i in range(12))))
+    return pdfs.raw_pdf(spoil(packed), stream=b"/Filter/FlateDecode")
+
+
+def damaged(percent: int):
+    def spoil(packed: bytes) -> bytes:
+        at = len(packed) * percent // 100
+        return packed[:at] + b"!!~~!!zz" + packed[at + 8:]
+    return spoil
+
+
+def cut(percent: int):
+    def spoil(packed: bytes) -> bytes:
+        at = len(packed) * percent // 100
+        return packed[:at] + b" " * (len(packed) - at)
+    return spoil
+
+
+def unread(number: int) -> str:
+    return f"Page {number} of this file could not be read completely, so it was not fully checked."
+
+
+def assert_not_passed(data: bytes, page: int = 1):
+    report = verify_pdf(data)
+    assert report.verdict == Verdict.REVIEW, report.summary
+    assert unread(page) in report.summary
+    assert report.risk >= 60
+    return report
+
+
+def test_the_whole_files_pass():
+    """The controls: what the broken files below are before they are broken."""
+    for data in (pdfs.raw_pdf(), two_pages(), with_form(), flate_page(lambda packed: packed)):
+        report = verify_pdf(data)
+        assert report.verdict == Verdict.PASS, report.summary
+
+
+def test_a_page_that_cannot_be_loaded():
+    data = break_header(pdfs.raw_pdf(), 3)
+    assert "$5.00" in extract_text(data)[0]  # the agent still reads it
+    report = assert_not_passed(data)
+    assert report.fields == []
+
+
+def test_the_second_page_cannot_be_loaded():
+    data = break_header(two_pages(), 6)
+    assert "$9,000.00" in extract_text(data)[1]
+    report = assert_not_passed(data, page=2)
+    assert unread(1) not in report.summary
+    assert report.safe_values == {"total_due": "$5,000.00"}  # page 1 was read, and is what it was
+
+
+@pytest.mark.parametrize("data", [
+    break_header(pdfs.raw_pdf(), 4),
+    pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents 9 0 R"),
+    pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents 5 0 R"),
+    pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents [null]"),
+], ids=["the content stream cannot be loaded", "no such object", "not a stream", "null in the list"])
+def test_contents_that_lead_to_no_stream(data):
+    assert_not_passed(data)
+
+
+@pytest.mark.parametrize("spoil", [damaged(0), damaged(10), damaged(40), cut(0), cut(10), cut(40),
+                                   lambda packed: packed[:-4] + bytes(4), lambda packed: packed[:-4]],
+                         ids=["damaged at 0%", "damaged at 10%", "damaged at 40%", "cut at 0%", "cut at 10%",
+                              "cut at 40%", "wrong checksum", "no checksum"])
+def test_a_content_stream_that_does_not_decode_to_its_end(spoil):
+    assert_not_passed(flate_page(spoil))
+
+
+def test_a_filter_nobody_knows():
+    assert_not_passed(pdfs.raw_pdf(stream=b"/Filter/FlateDecodX"))
+
+
+@pytest.mark.parametrize("number", [6, 7], ids=["the form", "the resources that name it"])
+def test_a_form_that_cannot_be_loaded(number):
+    data = break_header(with_form(), number)
+    assert "$9,000.00" in extract_text(data)[0]
+    assert_not_passed(data)
+
+
+def test_a_form_that_is_not_there():
+    assert_not_passed(with_form().replace(b"/Fm 6 0 R", b"/Fm 9 0 R"))
+
+
+def test_a_form_inside_a_form_is_read_too():
+    outer = stream(b"/In Do", FORM + b"/Resources<</XObject<</In 8 0 R>>>>")
+    packed = zlib.compress(text("$9,000.00"))
+    whole = with_form(outer, stream(packed, FORM + FONTS + b"/Filter/FlateDecode"))
+    assert verify_pdf(whole).verdict == Verdict.PASS
+    assert_not_passed(with_form(outer, stream(packed[:20], FORM + FONTS + b"/Filter/FlateDecode")))
+
+
+@pytest.mark.parametrize("data", [
+    pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 10>>"),
+    pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 99>>"),
+    pdfs.raw_pdf(b"", stream=b"/Filter/FlateDecode"),
+    pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents []     "),
+    pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents null   "),
+    pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents[4 0 R]"),
+], ids=["length too small", "length too large", "an empty stream that names a filter", "no content streams",
+        "contents null", "contents in a list"])
+def test_honest_oddities_are_still_read(data):
+    assert data != pdfs.raw_pdf()  # the replacement found its place
+    report = verify_pdf(data)
+    assert report.verdict == Verdict.PASS, report.summary
+
+
+def test_decoding_has_a_limit_per_document(monkeypatch):
+    """What could not be decoded within it was not checked."""
+    monkeypatch.setattr(page_reading, "MAX_DECODED_BYTES", 40)
+    assert_not_passed(pdfs.raw_pdf())
+
+
+def test_a_block_stays_a_block_and_says_which_page_was_not_read():
+    doc = pymupdf.open(stream=pdfs.build(pdfs.invisible), filetype="pdf")
+    doc.insert_pdf(pymupdf.open(stream=pdfs.raw_pdf(), filetype="pdf"))
+    data = doc.tobytes()
+    doc.close()
+    with pymupdf.open(stream=data, filetype="pdf") as made:
+        second = made[1].get_contents()[0]
+    report = verify_pdf(break_header(data, second))
+    assert report.verdict == Verdict.BLOCK, report.summary
+    assert report.summary.endswith(unread(2))
+
+
+@pytest.mark.parametrize("layers", ["1", "1,2"])
+def test_it_is_never_pass_whichever_layers_run(monkeypatch, layers):
+    monkeypatch.setenv("TWOFACE_LAYERS", layers)
+    assert_not_passed(break_header(pdfs.raw_pdf(), 3))
+
+
+def test_the_guard_holds_the_action():
+    @guard("invoice")
+    def pay(invoice):
+        return "paid"
+
+    with pytest.raises(TwoFaceBlocked):
+        pay(break_header(pdfs.raw_pdf(), 3))
+
+
+def test_a_value_on_a_page_that_was_not_read_completely_is_not_a_safe_value():
+    def match(name: str, page: int) -> FieldResult:
+        return FieldResult(id=name, page=page, bbox=(0, 0, 1, 1), kind="amount", label="Total", name=name,
+                           agent_reads="$1.00", human_sees="$1.00", status=FieldStatus.MATCH)
+
+    fields = [match("first", 0), match("second", 1)]
+    verdict, risk, summary, safe = decide(fields, [], unread_pages=[1])
+    assert (verdict, safe) == (Verdict.REVIEW, {"first": "$1.00"})
+    assert summary == f"REVIEW: {unread(2)}"
+    assert decide(fields, [])[3] == {"first": "$1.00", "second": "$1.00"}
+
+
+def test_several_pages_are_named_and_very_many_are_counted():
+    assert "Pages 1, 2 and 4 of this file could not be read completely, so they were" in decide(
+        [], [], unread_pages=[0, 1, 3])[2]
+    assert "900 pages of this file could not be read completely" in decide([], [], unread_pages=range(900))[2]
