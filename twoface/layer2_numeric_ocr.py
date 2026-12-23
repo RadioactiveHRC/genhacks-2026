@@ -14,6 +14,9 @@ Two jobs:
 from __future__ import annotations
 
 import io
+import os
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -32,8 +35,9 @@ INK_FRACTION = 0.015  # dark pixels needed to say "something is printed here"
 
 # What one document may spend on OCR. A document chooses how many numbers it has and how
 # they are drawn, so without a limit a 2 KB upload can keep Tesseract busy for a minute: a
-# number under 5 pt tall costs 18 runs or more, and one PDF is checked at a time. The limits
-# count work, not seconds, so a verdict never depends on how fast or busy the machine is.
+# number under 5 pt tall that cannot be confirmed costs 18 runs or more (3 when it reads
+# correctly), and one PDF is checked at a time. The limits count work, not seconds, so a
+# verdict never depends on how fast or busy the machine is.
 # Both are about twice what the busiest of the 151 tuning documents needs (293 runs for a
 # page of 279 numbers; 11.4 million pixels for a dense 7 pt table). The hold-out set played
 # no part in choosing them.
@@ -50,6 +54,26 @@ _WHITELIST = {
     "number": "0123456789*",
     "date": "0123456789/-",
 }
+
+
+
+def _keep_tesseract_temp_files_findable() -> None:
+    """Make sure Tesseract can open the temp image pytesseract writes for it, on macOS too.
+
+    Leptonica (Tesseract's image library) rewrites any path that starts with /tmp/ to the
+    per-user temp folder on Apple platforms. Python falls back to /tmp when TMPDIR is unset,
+    which is how MCP clients start servers (the official SDK passes only HOME, LOGNAME, PATH,
+    SHELL, TERM and USER). Tesseract then looked in the wrong folder and every crop came back
+    unreadable. /private/tmp is the same folder under a name Leptonica leaves alone.
+    """
+    if sys.platform != "darwin":
+        return
+    tmp = tempfile.gettempdir()
+    if tmp == "/tmp" or tmp.startswith("/tmp/"):  # the only paths Leptonica rewrites
+        tempfile.tempdir = os.path.realpath(tmp)
+
+
+_keep_tesseract_temp_files_findable()
 
 
 @dataclass

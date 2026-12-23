@@ -17,10 +17,11 @@ happens when several judges open the demo right after a deploy.
 a page 1,000,000 points square, a 600 pt amount, five large pages of noise (their previews
 came back as 160 MB of JSON), a label followed by 700 spaces (it once froze the server for
 most of a minute), 200 amounts in 0.6 pt type (60 of them once kept Tesseract busy for 47 s;
-the check must now stop after a fixed amount of work), an upload in chunks that declares no
-size and never ends (the server
-must answer 413 at its limit; behind a proxy that holds an upload back until it is
-complete this cannot pass, so it only counts against a local server), 12 uploads of a 5 MB
+the check must now stop after a fixed amount of work), 300 honest amounts in 24 pt type
+(too much to check, so the only right answer is REVIEW), an upload in chunks that declares
+no size and never ends (the server must answer 413 at its limit; behind a proxy that holds
+an upload back until it is complete this cannot pass, so it only counts against a local
+server), 12 uploads of a 5 MB
 noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to the
 5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep up
 to 256 MB of pages it had already decoded, and was killed.
@@ -50,7 +51,7 @@ from urllib.parse import urlsplit
 import httpx
 import pymupdf
 
-from smoke_pdfs import MB, make_noise_pdf, make_pdf, make_scan_pdf, make_tiny_amounts_pdf, preview_of, preview_problem, raw_pdf
+from smoke_pdfs import MB, make_amounts_pdf, make_noise_pdf, make_pdf, make_scan_pdf, not_compared, preview_of, preview_problem, raw_pdf
 
 # scenario id -> (verdict, field name, human sees, agent reads)
 EXPECTED = {
@@ -278,21 +279,24 @@ class Smoke:
             seen.append(f"{agent} {r.status_code} {r.json().get('action') if r.status_code == 200 else r.text[:60]}")
         return slowest < limit and all(" 200 " in line for line in seen), f"{'; '.join(seen)}; slowest {slowest:.2f}s (limit {limit:.0f}s)"
 
-    def hostile_numbers(self, limit: float = 90.0) -> tuple[bool, str]:
-        """200 amounts in 0.6 pt type, in a PDF of about 60 KB. One PDF is checked at a time,
-        and 60 such amounts once held the server for 47 s. The engine now stops after a fixed
-        amount of OCR work and says which numbers it did not compare. Such a document must
-        never get a PASS: that would make "too costly to check" a way through."""
+    def too_much_ocr(self, data: bytes, verdicts: tuple[str, ...], limit: float = 90.0) -> tuple[bool, str]:
+        """A document that needs more OCR than one document gets. One PDF is checked at a time,
+        and 60 amounts in 0.6 pt type once held the server for 47 s. The engine now stops after
+        a fixed amount of work and says which numbers it did not compare. Those must not be
+        handed on as safe values, and the verdict must be one of `verdicts`. For an honest
+        document that is REVIEW alone: PASS would make "too costly to check" a way through,
+        and BLOCK would accuse a document nobody finished reading."""
         start = time.perf_counter()
-        r = self.upload("/api/verify", make_tiny_amounts_pdf(), "tiny-amounts.pdf")
+        r = self.upload("/api/verify", data, "amounts.pdf")
         took = time.perf_counter() - start
         if r.status_code != 200:
             return False, f"{r.status_code} {r.text[:100]}"
         report = r.json()["report"]
-        skipped = sum(any(line.startswith("Not compared with the page") for line in f["evidence"]) for f in report["fields"])
-        ok = took < limit and skipped > 0 and report["verdict"] != "PASS"
-        return ok, (f"200 in {took:.1f}s (limit {limit:.0f}s): verdict {report['verdict']}, "
-                    f"{skipped} of {len(report['fields'])} numbers not compared with the page")
+        skipped = not_compared(report)
+        as_safe = sum(f["name"] in report["safe_values"] for f in skipped)
+        ok = took < limit and 0 < len(skipped) < len(report["fields"]) and report["verdict"] in verdicts and not as_safe
+        return ok, (f"{len(report['fields'])} in {took:.1f}s (limit {limit:.0f}s): verdict {report['verdict']}, "
+                    f"{len(skipped)} numbers not compared with the page, {as_safe} of those given as safe values")
 
     def odd_paths(self) -> tuple[bool, str]:
         """Paths the file system refuses (a null byte, a name of 300 letters) are not ours to
@@ -438,7 +442,10 @@ class Smoke:
                        lambda: self.hostile_page(4_000_000, 10))
             self.check("POST /api/verify with five large pages of noise -> 200, a small answer", self.hostile_noise)
             self.check("POST /api/agent, a label and 700 spaces -> an answer within 5 s", self.hostile_spaces)
-            self.check("POST /api/verify with 200 amounts in 0.6 pt type -> stopped after a fixed amount of OCR, not PASS", self.hostile_numbers)
+            self.check("POST /api/verify with 200 amounts in 0.6 pt type -> stopped after a fixed amount of OCR",
+                       lambda: self.too_much_ocr(make_amounts_pdf(0.6), ("BLOCK", "REVIEW")))
+            self.check("POST /api/verify with 300 honest amounts in 24 pt type -> REVIEW: too much to check is not PASS",
+                       lambda: self.too_much_ocr(make_amounts_pdf(24, rows=20, cols=3, lead=34), ("REVIEW",)))
             self.check("POST /api/verify in chunks, no declared size, never finished -> 413 at the limit",
                        self.no_declared_size, required=self.local)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""

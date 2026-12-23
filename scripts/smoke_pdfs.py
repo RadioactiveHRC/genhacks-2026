@@ -76,20 +76,29 @@ def make_noise_pdf(pages: int = 5, side_px: int = 2826) -> bytes:
     return data
 
 
-def make_tiny_amounts_pdf(pages: int = 5, rows: int = 40) -> bytes:
-    """Pages of amounts set in 0.6 pt type, each next to a label of normal size. Nobody can
-    read them, so Tesseract was run about 18 times on large crops for each one."""
+def make_amounts_pdf(size: float, pages: int = 5, rows: int = 40, cols: int = 1, lead: float = 17) -> bytes:
+    """Pages of amounts in `size` pt type, `rows` by `cols` to a page. In one column each has
+    a label of normal size before it. At 0.6 pt nobody can read them, and Tesseract was run
+    about 18 times on large crops for each one. At 24 pt they are honest and easy to read,
+    but each crop is large, so the document has used up its OCR after about 100 of them."""
     doc = pymupdf.open()
     n = 0
     for _ in range(pages):
         page = doc.new_page()
-        for row in range(rows):
-            n += 1
-            page.insert_text((72, 60 + row * 17), f"Line {n}", fontsize=11)
-            page.insert_text((300, 60 + row * 17), f"${1000 + n:,}.00", fontsize=0.6)
+        for col in range(cols):
+            for row in range(rows):
+                n += 1
+                if cols == 1:
+                    page.insert_text((72, 60 + row * lead), f"Line {n}", fontsize=11)
+                page.insert_text((300 if cols == 1 else 60 + col * 180, 60 + row * lead), f"${1000 + n:,}.00", fontsize=size)
     data = doc.tobytes()
     doc.close()
     return data
+
+
+def not_compared(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fields the engine did not compare with the page: this document had used up its OCR."""
+    return [f for f in report["fields"] if any(line.startswith("Not compared with the page") for line in f["evidence"])]
 
 
 def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:

@@ -5,7 +5,9 @@ before an agent acts on it.
 
 Tool: `verify_financial_pdf(path=None, pdf_base64=None) -> dict` (the `Report`, see `twoface/schema.py`).
 Call it before paying an invoice or approving a loan from a PDF. Act only on `verdict == "PASS"`;
-otherwise use `safe_values` (what a human sees) or ask a person.
+otherwise use `safe_values` (what a human sees) or ask a person. A field that is missing from
+`safe_values` was not confirmed on the page (hidden, OCR couldn't read it, or the document had
+used up its OCR before that field's turn): ask a person for it.
 
 Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
 
@@ -14,19 +16,23 @@ Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
 {
   "mcpServers": {
     "twoface": {
-      "command": "python",
+      "command": "/path/to/genhacks-2026/.venv/bin/python",
       "args": ["-m", "mcp_server.server"],
-      "cwd": "/path/to/genhacks-2026"
+      "env": {
+        "PYTHONPATH": "/path/to/genhacks-2026",
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "TMPDIR": "/private/tmp"
+      }
     }
   }
 }
 ```
+Use the Python you installed `requirements.txt` into (here, a venv in the repo). `PYTHONPATH` lets `-m mcp_server.server` find the code whichever folder the app starts the server in. An app started from the Dock doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and no field can be confirmed: a PDF with a total, balance or account field comes back REVIEW, and a PDF without one comes back PASS unchecked. On a Mac, set `TMPDIR` as well: a client built on the official MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` on, so the server has no `TMPDIR` and Python puts Tesseract's temp image under `/tmp`. Tesseract's image library looks for `/tmp` files in a different folder on a Mac, so every crop comes back unreadable, with the same result. `/private/tmp` is the same folder under a name it leaves alone.
 
 ## Claude Code
 ```bash
-claude mcp add twoface -- python -m mcp_server.server
+claude mcp add twoface -e PYTHONPATH=/path/to/genhacks-2026 -- /path/to/genhacks-2026/.venv/bin/python -m mcp_server.server
 ```
-(run it from the repo root, or use an absolute interpreter path and set `PYTHONPATH` to the repo).
 
 ## Example
 Ask: "Verify /tmp/invoice.pdf with twoface, then tell me whether it is safe to pay."

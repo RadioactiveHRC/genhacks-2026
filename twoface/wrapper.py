@@ -44,11 +44,15 @@ def guard(pdf_param: str = "pdf") -> Callable:
     return decorate
 
 
+# Hidden, unreadable or not compared: one wording that is true of all three.
+NO_VISIBLE_VALUE = "[no value confirmed on the page: ask a person]"
+
+
 def safe_text(report: Report) -> str:
-    """'Label: value' lines using what a human sees (safe for an agent to read)."""
-    lines = []
-    for f in report.fields:
-        value = report.safe_values.get(f.name)
-        if value is not None:
-            lines.append(f"{f.label or f.name}: {value}")
-    return "\n".join(lines)
+    """'Label: value' lines using what a human sees (safe for an agent to read).
+
+    A field with no human-visible value keeps its line and says so. Dropping the line
+    would hide from the agent that the document claims a value there at all.
+    """
+    return "\n".join(f"{f.label or f.name}: {report.safe_values.get(f.name, NO_VISIBLE_VALUE)}"
+                     for f in report.fields)
