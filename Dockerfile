@@ -30,7 +30,11 @@ COPY fixtures/ fixtures/
 COPY samples/ samples/
 COPY --from=web /web/dist web/dist
 # PYTHONDONTWRITEBYTECODE is set, so without this every sandbox child would compile our own
-# modules again, at each upload.
+# modules again, at each upload. The base image also ships the standard library without
+# bytecode, and compiling what one check imports of it took 0.2 s of a laptop's CPU. (The
+# pattern leaves out files that are broken on purpose, as CPython's own install does.)
+RUN python -m compileall -q -x 'bad_coding|badsyntax|site-packages' \
+    "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
 RUN python -m compileall -q twoface agents attacks
 RUN useradd --create-home --uid 10001 app && chown -R app /app
 USER app

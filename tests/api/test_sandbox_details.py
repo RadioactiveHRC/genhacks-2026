@@ -364,3 +364,12 @@ def test_the_upload_routes_hand_on_what_they_were_given(monkeypatch, sandboxed):
 def test_the_pdf_mark_may_come_after_some_junk(monkeypatch, sandboxed):
     monkeypatch.setenv("TWOFACE_SANDBOX", sandboxed)
     assert upload(TestClient(api.app), "/api/verify", b"junk\n" + sample()).status_code == 200
+
+
+def test_the_image_compiles_what_every_child_imports():
+    """The base image has no bytecode for the standard library, and the image writes none, so
+    each child would compile both again. Read from the file: no test builds the image."""
+    steps = (sandbox.ROOT / "Dockerfile").read_text().replace("\\\n", " ").splitlines()
+    before_user = steps[:steps.index("USER app")]  # root: the app's user cannot write there
+    compiled = " ".join(step for step in before_user if step.startswith("RUN python -m compileall "))
+    assert 'sysconfig.get_path("stdlib")' in compiled and "twoface agents attacks" in compiled
