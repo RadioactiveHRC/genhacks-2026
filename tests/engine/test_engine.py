@@ -184,7 +184,7 @@ def test_a_layer_that_is_off_really_does_not_run(monkeypatch, tmp_path):
     crop of the document to another company, so "off" must mean that nothing is sent."""
     ocr_runs, crops_sent = [], []
     real_ocr = engine.read_candidate
-    monkeypatch.setattr(engine, "read_candidate", lambda page, cand: ocr_runs.append(cand) or real_ocr(page, cand))
+    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, *rest: ocr_runs.append(cand) or real_ocr(page, cand, *rest))
     monkeypatch.setattr(engine.layer3_vision, "read_value", lambda png, kind: crops_sent.append(kind))
     monkeypatch.setenv("TWOFACE_VISION_PROVIDER", "gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")

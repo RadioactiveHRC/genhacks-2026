@@ -76,6 +76,22 @@ def make_noise_pdf(pages: int = 5, side_px: int = 2826) -> bytes:
     return data
 
 
+def make_tiny_amounts_pdf(pages: int = 5, rows: int = 40) -> bytes:
+    """Pages of amounts set in 0.6 pt type, each next to a label of normal size. Nobody can
+    read them, so Tesseract was run about 18 times on large crops for each one."""
+    doc = pymupdf.open()
+    n = 0
+    for _ in range(pages):
+        page = doc.new_page()
+        for row in range(rows):
+            n += 1
+            page.insert_text((72, 60 + row * 17), f"Line {n}", fontsize=11)
+            page.insert_text((300, 60 + row * 17), f"${1000 + n:,}.00", fontsize=0.6)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
 def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:
     """A page's preview from an answer: (png or jpeg, its bytes, width, height)."""
     head, b64 = page["image"].split(",", 1)

@@ -80,6 +80,15 @@ def test_a_budget_once_spent_stays_spent():
     assert (budget.runs, budget.pixels) == (100, 1000)  # a refused run costs nothing
 
 
+def test_the_limits_are_the_ones_the_docs_give():
+    """600 runs and 25 million pixels: about twice the busiest of the 151 tuning documents
+    (293 runs; 11.4 million pixels). docs/API.md, docs/HANDOFF.md and the README say so.
+    Changing either means choosing again from the tuning set, never the hold-out, rerunning
+    the benchmark, and changing those three files."""
+    assert (layer2.MAX_OCR_RUNS, layer2.MAX_OCR_PIXELS) == (600, 25_000_000)
+    assert 2 * 293 <= layer2.MAX_OCR_RUNS <= 2.2 * 293 and 2 * 11.4e6 <= layer2.MAX_OCR_PIXELS <= 2.2 * 11.4e6
+
+
 def test_the_default_budget_is_read_when_a_document_starts(monkeypatch):
     monkeypatch.setattr(layer2, "MAX_OCR_RUNS", 7)
     monkeypatch.setattr(layer2, "MAX_OCR_PIXELS", 77)
