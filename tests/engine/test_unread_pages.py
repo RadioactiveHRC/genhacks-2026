@@ -221,6 +221,20 @@ def test_every_part_of_a_font_is_looked_for(key):
     assert_not_passed(data)
 
 
+def encoded(encoding: bytes) -> bytes:
+    """A page in a font whose encoding (object 6) names its glyphs in objects 7 and 8."""
+    return pdfs.raw_pdf(font=b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding 6 0 R>>",
+                        extra={6: b"<</Type/Encoding" + encoding + b">>", 7: b"[57 /two]", 8: b"/two"})
+
+
+@pytest.mark.parametrize("encoding, number", [
+    (b"/Differences 7 0 R", 7), (b"/BaseEncoding 8 0 R", 8), (b"/Differences[57 8 0 R]", 8),
+], ids=["the list of differences", "the base encoding", "a name in the list"])
+def test_an_encoding_written_with_an_object_that_cannot_be_loaded(encoding, number):
+    """The code for 9 is drawn as 2. Without that, MuPDF draws what the text layer says."""
+    assert_not_passed(break_header(encoded(encoding), number))
+
+
 def test_a_page_mupdf_gives_up_on():
     """After 100 syntax errors MuPDF ignores the rest of the stream, which decodes perfectly."""
     data = pdfs.raw_pdf(b"zz " * 300 + pdfs.RAW_TEXT)

@@ -204,9 +204,16 @@ class PageReading:
                 return False
             if not _first_visit(font, seen):
                 continue
+            encoding = mupdf.pdf_dict_gets(font, "Encoding")
+            differences = mupdf.pdf_dict_gets(encoding, "Differences")
+            # What an encoding is written with: without it, codes are drawn as other characters.
+            if any(map(_gone, [mupdf.pdf_dict_gets(encoding, "BaseEncoding"), differences,
+                               *(mupdf.pdf_array_get(differences, i)
+                                 for i in range(mupdf.pdf_array_len(differences)))])):
+                return False
             for key in _FONT_PARTS:
                 part = mupdf.pdf_dict_gets(font, key)
-                if mupdf.pdf_is_indirect(part) and mupdf.pdf_is_null(part):
+                if _gone(part):
                     return False
                 if mupdf.pdf_is_stream(part) and not self._decodes(mupdf.pdf_to_num(part)):
                     return False
