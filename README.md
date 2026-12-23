@@ -95,6 +95,7 @@ def pay_invoice(invoice): ...
 ```
 - **REST:** `curl -F file=@invoice.pdf http://localhost:8000/api/verify`
 - **MCP:** `python -m mcp_server.server` exposes `verify_financial_pdf` to any MCP client (Claude Desktop, Claude Code). See [docs/MCP.md](docs/MCP.md).
+- **CLI:** `python -m twoface invoice.pdf` prints one verdict per file, with the fields that differ; add `--json` for the full Report. The exit code works as a pipeline gate: 0 = every file PASS, 1 = a REVIEW, 2 = a BLOCK, 3 = a file could not be checked. When files differ, BLOCK wins. With a wildcard, write `python -m twoface -- *.pdf`: after `--`, a file whose name starts with `-` is read as a file, not as an option.
 
 ## Run it
 ```bash
@@ -129,7 +130,7 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
-- Field recovery is 91%, not 100%: for some off-page tricks we can prove the hidden value exists but can't read the visible one.
+- Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
 - Layer 3 was not used in the benchmark, because no API key was configured.
 - We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning.
 
@@ -149,6 +150,7 @@ Other honest notes:
 - All attack documents are synthetic, with fictional people, companies and accounts. Routing numbers use the invalid `99` prefix.
 - Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them; the fetch scripts download them.
 - **AI tools:** built with Claude Code (Anthropic).
-- **Open-source libraries:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Pydantic, the MCP Python SDK, React, Vite.
+- **Open-source libraries and tools:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Uvicorn, python-multipart, httpx, Pydantic, the MCP Python SDK, pytest, React, TypeScript, Vite, Docker, the DejaVu fonts (`attacks/fonts/`).
+- **Optional APIs, off by default:** the Layer 3 vision tiebreaker and the demo agents' LLM mode call the Gemini, OpenAI or Anthropic API only when a provider is chosen and its key is set (see `.env.example`). The benchmark numbers use neither.
 
 MIT License.
