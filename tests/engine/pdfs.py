@@ -28,14 +28,15 @@ RAW_TEXT = b"BT /F1 12 Tf 50 700 Td (Total Due: $5.00) Tj ET"
 
 def raw_pdf(content: bytes = RAW_TEXT, *, page: bytes = b"", pages: bytes = b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
             page_type: bytes = b"/Type/Page", font: bytes = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
-            extra: dict[int, bytes] | None = None) -> bytes:
+            stream: bytes = b"", extra: dict[int, bytes] | None = None) -> bytes:
     """A one-page PDF written out by hand, for files no PDF library would agree to write.
-    `page` is added to the page's dictionary; `pages`, `page_type` and `font` replace those
-    objects; `extra` adds objects from number 6 on."""
+    `page` is added to the page's dictionary and `stream` to its content stream's; `pages`,
+    `page_type` and `font` replace those objects; `extra` adds objects from number 6 on."""
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>", 2: pages,
         3: b"<<" + page_type + b"/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R" + page + b">>",
-        4: b"<</Length %d>>\nstream\n" % len(content) + content + b"\nendstream", 5: font, **(extra or {}),
+        4: b"<<" + stream + b"/Length %d>>\nstream\n" % len(content) + content + b"\nendstream", 5: font,
+        **(extra or {}),
     }
     out, at = b"%PDF-1.7\n", {}
     for number, body in objects.items():

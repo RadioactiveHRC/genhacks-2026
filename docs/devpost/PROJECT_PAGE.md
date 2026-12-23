@@ -12,10 +12,10 @@ TwoFace checks a financial PDF before an agent acts on it. For the amounts, acco
 
 On our benchmark of 182 documents:
 - Blocks **100%** of 72 attacks (72 of 72). We generated the attacks ourselves: 8 hiding techniques across invoices, pay stubs and bank statements.
-- Flags **1.8%** of the 110 harmless documents for review (2 of 110) and blocks none of them. On 31 real PDFs that we never tuned on, it flags 0.
+- Flags **2.7%** of the 110 harmless documents for review (3 of 110) and blocks none of them. On 31 real PDFs that we never tuned on, it flags 1: a test file with bad fonts, whose page it can't read completely.
 - Without TwoFace, our rule-based demo agents took a harmful action on **87.5%** of the attack documents (63 of 72). With it: **0%**.
 - Recovers the value a human sees for **91.4%** of tampered fields (85 of 93).
-- Median **3.0 s per page** and a peak of **280 MB** of memory in that benchmark run, measured in our Docker image, limited to 512 MB, on a GitHub Actions runner. Speed depends on the machine: two CI runs of the same code differed by more than a second per page. CI reruns the benchmark inside a 512 MB container whenever the engine changes.
+- Median **2.4 s per page** and a peak of **287 MB** of memory in that benchmark run, measured in our Docker image, limited to 512 MB, on a GitHub Actions runner. Speed depends on the machine: two CI runs of the same code differed by more than a second per page. CI reruns the benchmark inside a 512 MB container whenever the engine changes.
 
 ## How we built it
 Three layers, one page at a time to stay under 512 MB:
@@ -28,7 +28,7 @@ One document gets a fixed amount of OCR (600 Tesseract runs or 25 million pixels
 `reconcile.py` combines the evidence per field and `verdict.py` decides. One shared Report JSON powers the FastAPI service, the React web demo, an MCP tool, a `@guard` decorator, and a CLI (`python -m twoface`, exit code usable as a CI gate).
 
 ## Challenges
-Real PDFs are messy: searchable scans and tagged PDFs use the same features attackers do. Structural checks alone (Layer 1) caught 87.5% of the attacks but flagged 11.8% of the harmless documents. Adding OCR on the number crops lets TwoFace check what is actually painted before it accuses a document. That raised detection to 100% and cut false alarms to 1.8%. We tuned on 79 of the 110 harmless documents (50 real ones and our 29 synthetic ones), so the fairer number is the one from the 31 real PDFs we held out: none flagged. Staying under 512 MB meant one page at a time and OCR on small crops only, never the full page.
+Real PDFs are messy: searchable scans and tagged PDFs use the same features attackers do. Structural checks alone (Layer 1) caught 87.5% of the attacks but flagged 12.7% of the harmless documents. Adding OCR on the number crops lets TwoFace check what is actually painted before it accuses a document. That raised detection to 100% and cut false alarms to 2.7%. We tuned on 79 of the 110 harmless documents (50 real ones and our 29 synthetic ones), so the fairer number is the one from the 31 real PDFs we held out: one flagged (3.2%), none blocked. Staying under 512 MB meant one page at a time and OCR on small crops only, never the full page.
 
 ## Accomplishments
 A benchmark that anyone can run again, not just a demo: 72 attacks, 9 clean twins, 20 tricky harmless documents and 81 real public PDFs (73 different files, because some appear in more than one project), 31 of them held out from tuning (30 different files), with 95% confidence intervals.
@@ -38,7 +38,7 @@ Defending agents means checking the gap between machine and human views, not jus
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our two false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our three false alarms is a 150-DPI scan.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 All 72 attacks are synthetic and come from our own generator, and we developed the engine with those same 72, so there is no held-out attack set yet. 100% is a result on that set, not a promise about every attack. The optional vision layer was off for every number on this page.

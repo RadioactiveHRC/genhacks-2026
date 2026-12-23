@@ -44,7 +44,8 @@ def guard(pdf_param: str = "pdf") -> Callable:
     return decorate
 
 
-# Hidden, unreadable, read without confidence or not compared: one wording that is true of all four.
+# Hidden, unreadable, read without confidence, not compared, or on a page not read completely:
+# one wording that is true of all five.
 NO_VISIBLE_VALUE = "[no value confirmed on the page: ask a person]"
 
 
