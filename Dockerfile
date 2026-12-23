@@ -29,6 +29,9 @@ COPY fixtures/ fixtures/
 # The three demo PDFs (also downloadable from the UI).
 COPY samples/ samples/
 COPY --from=web /web/dist web/dist
+# PYTHONDONTWRITEBYTECODE is set, so without this every sandbox child would compile our own
+# modules again, at each upload.
+RUN python -m compileall -q twoface agents attacks
 RUN useradd --create-home --uid 10001 app && chown -R app /app
 USER app
 EXPOSE 8000
@@ -44,4 +47,9 @@ ENV OMP_THREAD_LIMIT=1
 # value switches that off: a block of 1 MB or more that the heap cannot supply from what it
 # already holds gets a mapping of its own, and that goes back to the system when it is freed.
 ENV MALLOC_MMAP_THRESHOLD_=1048576
+# Check each upload in a child process of its own, which is killed when it passes a limit of
+# memory, time or answer size (twoface/sandbox.py). Without it a PDF of a few KB can take
+# gigabytes, or hold the server for over a minute. Off unless set: the tests patch names
+# inside twoface.api, and a patch cannot reach a child process.
+ENV TWOFACE_SANDBOX=1
 CMD sh -c "uvicorn twoface.api:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"
