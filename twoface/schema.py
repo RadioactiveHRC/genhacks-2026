@@ -75,7 +75,10 @@ class FieldResult(BaseModel):
     label: str = Field(description='Nearby label as printed, e.g. "Total Due" ("" if none).')
     name: str = Field(description='snake_case key used in safe_values, e.g. "total_due".')
     agent_reads: str = Field(description="What a text-layer AI agent extracts.")
-    human_sees: Optional[str] = Field(description="What the rendered page shows; None = nothing visible.")
+    human_sees: Optional[str] = Field(
+        description="What the rendered page shows. None = no value to give: nothing is visible "
+        "(HIDDEN), or the page could not be read or was not compared (REVIEW; `evidence` says which)."
+    )
     status: FieldStatus
     attack_type: Optional[str] = Field(default=None, description="Primary technique (a key of ATTACK_TYPES).")
     techniques: list[str] = Field(default_factory=list, description="All Layer-1 techniques on this field.")

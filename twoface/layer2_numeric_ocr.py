@@ -35,8 +35,9 @@ INK_FRACTION = 0.015  # dark pixels needed to say "something is printed here"
 
 # What one document may spend on OCR. A document chooses how many numbers it has and how
 # they are drawn, so without a limit a 2 KB upload can keep Tesseract busy for a minute: a
-# number under 5 pt tall costs 18 runs or more, and one PDF is checked at a time. The limits
-# count work, not seconds, so a verdict never depends on how fast or busy the machine is.
+# number under 5 pt tall that cannot be confirmed costs 18 runs or more (3 when it reads
+# correctly), and one PDF is checked at a time. The limits count work, not seconds, so a
+# verdict never depends on how fast or busy the machine is.
 # Both are about twice what the busiest of the 151 tuning documents needs (293 runs for a
 # page of 279 numbers; 11.4 million pixels for a dense 7 pt table). The hold-out set played
 # no part in choosing them.

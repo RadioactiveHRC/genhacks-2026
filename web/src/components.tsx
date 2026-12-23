@@ -4,6 +4,12 @@ import type { AgentRun, FieldResult, PageImage, Report, VerifyResponse } from ".
 
 export const isBad = (f: FieldResult) => f.status === "MISMATCH" || f.status === "HIDDEN";
 const statusClass = (f: FieldResult) => (isBad(f) ? "bad" : f.status === "REVIEW" ? "warn" : "ok");
+// What to print for the page's side of a field. "Nothing" is a claim about the page, and only a
+// HIDDEN field makes it. A REVIEW field with no value was not read, or, once the document had used
+// up its OCR, was not looked at (docs/API.md, "One document's OCR").
+const notCompared = (f: FieldResult) => f.evidence.some((line) => line.startsWith("Not compared with the page"));
+const pageShows = (f: FieldResult, nothing: string) =>
+  f.human_sees ?? (f.status !== "REVIEW" ? nothing : notCompared(f) ? "not compared" : "could not be read");
 
 // ---------------------------------------------------------------- verdict banner
 const VERDICT_COPY = { BLOCK: "BLOCK", REVIEW: "REVIEW", PASS: "PASS" } as const;
@@ -41,7 +47,7 @@ function PageOverlay({ page, report, selected, onSelect }: {
         return (
           <button key={f.id} style={style}
             className={`box ${statusClass(f)} ${selected === f.id ? "sel" : ""}`}
-            aria-label={`${f.label || f.name}: ${f.status}. Human sees ${f.human_sees ?? "nothing"}, agent reads ${f.agent_reads}`}
+            aria-label={`${f.label || f.name}: ${f.status}. Human sees ${pageShows(f, "nothing")}, agent reads ${f.agent_reads}`}
             onClick={() => onSelect(f.id)} />
         );
       })}
@@ -120,7 +126,7 @@ export function FieldDetail({ field }: { field: FieldResult | null }) {
     <section className={`card detail ${cls}`} aria-live="polite">
       <h2>{field.label || field.name} <span className={`pill ${cls}`}>{field.status}</span></h2>
       <div className="vs">
-        <div><div className="muted">Human sees</div><div className="big">{field.human_sees ?? "nothing (not visible)"}</div></div>
+        <div><div className="muted">Human sees</div><div className="big">{pageShows(field, "nothing (not visible)")}</div></div>
         <div><div className="muted">Agent reads</div><div className={`big ${isBad(field) ? "red" : ""}`}>{field.agent_reads}</div></div>
       </div>
       {field.attack_type && (

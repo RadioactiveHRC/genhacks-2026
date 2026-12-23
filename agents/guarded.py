@@ -93,19 +93,25 @@ def run(
         return AgentRun(agent_id, True, decision.action, _headline(decision), decision.amount,
                         decision.account, verdict, dict(report.safe_values), decision.reason, used_llm)
 
-    bad = [f for f in report.fields if _status(f) != "MATCH"]
+    # Only MISMATCH and HIDDEN say that the page and the text layer disagree. A REVIEW field was
+    # not confirmed: OCR could not read it, or the document's OCR ran out before its turn. Saying
+    # "disagrees" or "the page shows nothing" about those would accuse a document nobody read.
+    wrong = [f for f in report.fields if _status(f) in ("MISMATCH", "HIDDEN")]
     what = "payment" if agent_id == AP_AGENT else "approval"
-    if bad:
-        n = len(bad)
+    if wrong:
+        n = len(wrong)
         headline = f"Blocked before {what}: {n} field{'s' if n != 1 else ''} {'disagrees' if n == 1 else 'disagree'}"
         diffs = "; ".join(
             f"{f.label or f.name}: the agent reads {f.agent_reads}, the page shows "
             f"{f.human_sees if f.human_sees else 'nothing'}"
-            for f in bad[:3]
+            for f in wrong[:3]
         )
+        skipped = sum(_not_compared(f) for f in report.fields)
+        if skipped:  # the fields named are not the whole story
+            diffs += f"; {skipped} more field{'s were' if skipped != 1 else ' was'} not compared with the page"
     else:
         headline = f"Held before {what}: TwoFace verdict is {verdict}"
-        diffs = report.summary
+        diffs = report.summary.rstrip(".")
     explanation = (
         f"Without the guard the agent would have {_would_have(decision)}. {diffs}. "
         f"A human reviewer approves what the page shows, so TwoFace stopped the agent."
@@ -113,7 +119,10 @@ def run(
     # Show only the disputed fields: that is what a reviewer needs to act on (the full list is
     # in the Report's safe_values). A field with no visible value says so. If it dropped out,
     # the list could end up empty and fall back to every other field.
-    disputed = {f.name: _page_shows(report, f) for f in bad}
+    # Fields that were never compared are not disputed, and there can be hundreds: the summary
+    # counts them.
+    disputed = {f.name: _page_shows(report, f) for f in report.fields
+                if _status(f) != "MATCH" and not _not_compared(f)}
     return AgentRun(agent_id, True, "BLOCKED", headline, decision.amount, decision.account, verdict,
                     disputed or dict(report.safe_values), explanation, used_llm)
 
@@ -123,6 +132,13 @@ def _page_shows(report, field) -> str:
     if field.name in report.safe_values:
         return report.safe_values[field.name]
     return "nothing visible on the page" if _status(field) == "HIDDEN" else "could not be read from the page"
+
+
+def _not_compared(field) -> bool:
+    """The document's OCR ran out before this field's turn, so nobody looked at the page for it.
+    The engine marks such a field with this evidence line (docs/API.md, "One document's OCR")."""
+    return _status(field) == "REVIEW" and any(
+        str(line).startswith("Not compared with the page") for line in (field.evidence or []))
 
 
 def _status(field) -> str:

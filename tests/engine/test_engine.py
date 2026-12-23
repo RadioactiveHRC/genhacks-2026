@@ -86,7 +86,7 @@ def test_hidden_when_nothing_visible():
     f = total(r)
     assert r.verdict == Verdict.BLOCK and f.status == FieldStatus.HIDDEN and f.human_sees is None
     assert "total_due" not in r.safe_values  # nobody can see it, so there is no safe value to offer
-    assert "Total Due: [no value could be read from the page: ask a person]" in safe_text(r)
+    assert "Total Due: [no value confirmed on the page: ask a person]" in safe_text(r)
     assert "42,000" not in safe_text(r)
 
 

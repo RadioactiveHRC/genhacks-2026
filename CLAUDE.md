@@ -34,7 +34,7 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - Crop each bbox with padding and render it at 400 DPI (600 DPI for text under ~9 pt).
    - Run Tesseract `--psm 7` with a digit whitelist per field kind (amounts: `0123456789$,.-()`). **No full-page OCR.**
    - **Re-read before accusing:** when OCR disagrees with the text layer, re-OCR a few honest variants (600 DPI, binarized, psm 8, a slightly wider crop). If ANY variant shows the agent's value, it's a MATCH. Real attacks never re-read as the fake value; OCR noise on honest tables usually does.
-   - **A fixed amount of OCR per document:** at most 600 Tesseract runs on at most 25 million pixels in all, and 20 s for one run. A number the document did not reach is REVIEW with the evidence "Not compared with the page". The limits count work, not seconds, so a verdict does not depend on how fast the machine is.
+   - **A fixed amount of OCR per document:** at most 600 Tesseract runs on at most 25 million pixels in all, and 20 s for one run. A number the document did not reach is REVIEW with the evidence "Not compared with the page", and is left out of `safe_values`. The limits count work, not seconds, so a verdict does not depend on how fast the machine is.
    - Crops are planned in the *displayed* page's coordinates (PyMuPDF text boxes are unrotated; `/Rotate 90` pages need `page.rotation_matrix`). Table rules are erased before OCR (a cell border reads as "1").
 3. `layer3_vision.py`:
    - Called **only** when the text layer and OCR disagree **and** Layer 1 found nothing.

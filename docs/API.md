@@ -29,7 +29,7 @@ All routes are under `/api`. The built web app is served at `/`.
 
 **Layers.** `TWOFACE_LAYERS` chooses what the engine runs. It takes `1`, `2` and `3` separated by commas, and nothing else: `1` is structure only, `1,2` adds OCR, and `1,2,3` adds the vision model (which also needs a provider and its key). Layer 1 always runs and `3` brings `2` along, so `2` alone means `1,2`. Unset or empty means all three. Anything else, such as `12`, is an error: the server refuses to start and the log says why, because a mistyped value used to switch OCR off with no sign of it. The server also refuses to start when OCR is on and the `tesseract` program cannot be run; it used to start and answer REVIEW for every number. Mock mode (`TWOFACE_MOCK=1`) uses no engine, so it starts whatever these are. Check `layers` in `GET /api/health` after a deploy; `scripts/smoke.py` fails if layer 1 or 2 is missing.
 
-**One document's OCR.** The engine does a fixed amount of OCR for one document: at most 600 Tesseract runs, on at most 25 million pixels in all. That is about twice what the busiest document we tuned on needs (a page of 279 numbers). A document that needs more is checked up to that point. Each number past it comes back with status `REVIEW`, no `human_sees`, and the evidence line "Not compared with the page: TwoFace had already done as much checking as it does for one document." The verdict is then `REVIEW`, or `BLOCK` if a number checked before that was already wrong. It is never `PASS`: a document must not pass because it costs too much to check. The limits count work, not seconds, so a document gets the same verdict on a fast machine and on a slow one. As a backstop, one Tesseract run that takes more than 20 s (a normal run takes about 0.05 s) also ends OCR for that document, with the same result.
+**One document's OCR.** The engine does a fixed amount of OCR for one document: at most 600 Tesseract runs, on at most 25 million pixels in all. That is about twice what the busiest document we tuned on needs (a page of 279 numbers). A document that needs more is checked up to that point. Each number past it comes back with status `REVIEW`, no `human_sees`, and the evidence line "Not compared with the page: TwoFace had already done as much checking as it does for one document." (after any line from Layer 1, which still looks at every number). It is left out of `safe_values`, like every field with no value a human could see. The verdict is then `REVIEW`, or `BLOCK` if a number checked before that was already wrong, and the summary says how many fields were not compared. It is never `PASS`: a document must not pass because it costs too much to check. Such a field is not unreadable and not hidden: nobody looked. So a client should not say "the page shows nothing" about it; the web app prints "not compared", and the guarded agents hold the action without saying that fields disagree. The limits count work, not seconds, so the verdict does not depend on how fast the machine is. The one exception is a backstop: a Tesseract run that takes more than 20 s (a normal run takes about 0.05 s) also ends OCR for that document, with the same result.
 
 **Busy (503).** The server checks one PDF at a time, so uploads wait in a short queue. An upload is a request to a route that takes a file: today a `POST` to `/api/verify` or `/api/agent`. When 3 uploads are already being received, waiting or being checked, the next one is refused at once, before its file is read: it gets **503** with a `Retry-After: 5` header and this body:
 
@@ -70,11 +70,14 @@ So the previews of one answer add up to at most 5 MB (about 6.7 MB as base64).
   "agent": "accounts_payable",           // or "underwriter"
   "guard": true,
   "action": "BLOCKED",                   // PAY | HOLD | APPROVE | DENY | BLOCKED
-  "headline": "Blocked before payment: 2 fields disagree",
+  "headline": "Blocked before payment: 2 fields disagree",   // "Held before payment: TwoFace verdict is REVIEW"
+                                                             // when no field was seen to disagree
   "amount": "$42,000.00", "account": "990077441234",
   "verdict": "BLOCK",                    // null when guard=false
   "safe_values": { "total_due": "$4,200.00" },   // null when guard=false. When blocked: what the page shows for each
-                                                 // disputed field, in words if no value is visible ("nothing visible on the page")
+                                                 // field that disagrees or could not be read, in words if there is no value
+                                                 // ("nothing visible on the page", "could not be read from the page").
+                                                 // Fields the engine did not compare are not listed: the summary counts them.
   "explanation": "One or two plain-English sentences.",
   "llm": false                           // true if an LLM made the decision
 }
