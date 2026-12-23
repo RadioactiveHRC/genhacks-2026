@@ -388,7 +388,7 @@ def test_a_stray_print_does_not_damage_the_answer_and_the_child_gives_way(inside
     assert check(sample()) == api._verify_job(sample(), "a.pdf")
     nice, core, alarm, score = json.loads(inside_child.mark.read_text())
     assert nice == min(os.nice(0) + 5, 19 if sys.platform == "linux" else 20) and core == 0
-    assert 60 < alarm <= 70  # the backstop: the time limit and 10 s
+    assert 61 < alarm <= 70  # the backstop: the time limit and 10 s, less what the imports took
     assert score in (None, "1000")
 
 
