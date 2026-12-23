@@ -317,3 +317,20 @@ def test_numbers_past_the_ocr_limit_are_counted_not_called_unreadable(tmp_path, 
     out = capsys.readouterr().out
     # The verdict line says how many; then each of the four has its own line.
     assert out.count(", not compared with the page") == 4 and "more numbers" not in out
+
+
+def test_a_skipped_number_that_layer_1_flagged_keeps_its_own_line(tmp_path, monkeypatch, capsys):
+    """One line for hundreds of skipped numbers is right. Folding in the one Layer 1 flagged
+    would hide the first thing a person should look at."""
+    from tests.engine import pdfs
+    from twoface import layer2_numeric_ocr
+
+    pdf = tmp_path / "invisible-total.pdf"
+    pdf.write_bytes(pdfs.build(pdfs.invisible))
+    monkeypatch.setattr(layer2_numeric_ocr, "MAX_OCR_RUNS", 0)
+
+    assert main([str(pdf)]) == 1
+    out = capsys.readouterr().out
+    assert "total_due: agent reads '$42,000.00', not compared with the page [invisible_text]" in out
+    assert "4 more numbers were not compared with the page" in out and len(out.splitlines()) == 3
+

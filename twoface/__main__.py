@@ -69,8 +69,10 @@ def _fmt(report, verbose: bool, ocr_ran: bool) -> str:
     for f in report.fields:
         if f.status.value == "MATCH" and not verbose:
             continue
-        if _not_compared(f) and not verbose:
-            skipped += 1  # there can be hundreds: one line for all of them, below
+        if _not_compared(f) and not f.attack_type and not verbose:
+            # There can be hundreds: one line for all of them, below. A skipped number that
+            # Layer 1 flagged keeps its own line: it is the first thing a person should look at.
+            skipped += 1
             continue
         why = f" [{f.attack_type}]" if f.attack_type else ""
         lines.append(f"    {f.status.value:<8} {f.name}: agent reads {f.agent_reads!r}, {_page_shows(f)}{why}")
