@@ -42,11 +42,11 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 MIB = 1024 * 1024
-# What one upload gets unless a setting says otherwise. A check of a sample peaks at 160 to
-# 167 MB and takes 1 to 3 s (real engine, on a Mac); the server itself is about 125 MB of a
-# 512 MB container, which leaves about 85 MB for what a kill comes late by. At 260, five
-# honest pages of noise (262 MB on a Mac) were refused more often than not. Some honest files
-# need more than this too: see docs/API.md.
+# What one upload gets unless a setting says otherwise. In CI's 512 MB container a check of a
+# sample peaks at 168 MiB and takes 2 to 3 s, a 5 MB noisy scan at 198 MiB, and five honest
+# pages of noise at 231 MiB in 10 s; with the hostile files stopped at this limit, the whole
+# container peaked at 369 MiB. (At 260 the noise pages were refused more often than not on a
+# Mac, where they need 262 MiB.) Some honest files need more than this: see docs/API.md.
 DEFAULT_MB = 300
 DEFAULT_SECONDS = 60
 MAX_MB = 16 * 1024   # past these a setting is a typing mistake, not a limit
