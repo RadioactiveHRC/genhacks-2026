@@ -14,6 +14,10 @@ Two jobs:
 from __future__ import annotations
 
 import io
+import os
+import sys
+import tempfile
+import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -29,6 +33,26 @@ DPI = 400
 SMALL_DPI = 600       # for text under ~9 pt tall
 TINY_H = 5.0          # below this height a token is "microscopic"
 INK_FRACTION = 0.015  # dark pixels needed to say "something is printed here"
+
+# What one document may spend on OCR. A document chooses how many numbers it has and how
+# they are drawn, so without a limit a 2 KB upload can keep Tesseract busy for a minute: a
+# number under 5 pt tall that cannot be confirmed costs 18 runs or more (3 when it reads
+# correctly), and one PDF is checked at a time. The limits count work, not seconds, so a
+# verdict never depends on how fast or busy the machine is.
+# Both are about twice what the busiest of the 151 tuning documents needs (293 runs for a
+# page of 279 numbers; 11.4 million pixels for a dense 7 pt table). The hold-out set played
+# no part in choosing them.
+MAX_OCR_RUNS = 600            # Tesseract runs per document
+MAX_OCR_PIXELS = 25_000_000   # pixels handed to Tesseract per document
+TESSERACT_TIMEOUT = 20        # seconds for one run. A backstop only: a normal run takes about 0.05 s.
+                              # A run that reaches it ends OCR for the document, like a spent budget.
+NOT_CHECKED = "Not compared with the page: TwoFace had already done as much checking as it does for one document."
+# Tesseract was missing or crashed on this number, on the first look or part-way through the
+# second. The comparison was not finished, so the field is REVIEW, never a mismatch.
+OCR_FAILED = "OCR failed while reading this number, so the comparison with the page was not finished."
+# OCR is switched off (TWOFACE_LAYERS). It starts like NOT_CHECKED on purpose: the web app
+# prints "not compared" for a field whose evidence starts with these words.
+OCR_OFF = "Not compared with the page: OCR is switched off."
 RULE_MEAN = 80        # a pixel column/row this dark on average is a table rule, not a digit
 _WHITELIST = {
     "amount": "0123456789$,.-()",
@@ -37,6 +61,57 @@ _WHITELIST = {
     "number": "0123456789*",
     "date": "0123456789/-",
 }
+
+
+
+def _keep_tesseract_temp_files_findable() -> None:
+    """Make sure Tesseract can open the temp image pytesseract writes for it, on macOS too.
+
+    Leptonica (Tesseract's image library) rewrites any path that starts with /tmp/ to the
+    per-user temp folder on Apple platforms. Python falls back to /tmp when TMPDIR is unset,
+    which is how MCP clients start servers (the official SDK passes only HOME, LOGNAME, PATH,
+    SHELL, TERM and USER). Tesseract then looked in the wrong folder and every crop came back
+    unreadable. /private/tmp is the same folder under a name Leptonica leaves alone.
+    """
+    global _our_temp_folder
+    if sys.platform != "darwin":
+        return
+
+    def rewritten(folder: str) -> bool:  # the only paths Leptonica rewrites
+        return folder == "/tmp" or folder.startswith("/tmp/")
+
+    with _temp_folder_lock:
+        current = tempfile.tempdir
+        try:
+            if current is not None:
+                folder = os.fsdecode(current)  # a program may store bytes or a Path there
+                if folder != _our_temp_folder:
+                    # The program's own choice. Fix it if Leptonica would rewrite it, and never
+                    # treat it as ours afterwards, even if we once chose the same folder.
+                    if rewritten(folder):
+                        tempfile.tempdir = os.path.realpath(folder)
+                    _our_temp_folder = None
+                    return
+            # Unset, or our own earlier choice: where would Python put temp files now? Worked
+            # out without touching tempfile.tempdir, which other threads are reading.
+            default = tempfile._get_default_tempdir()
+        except (OSError, TypeError, ValueError):
+            return  # no usable temp folder, or a value nobody can read: OCR reports it field by field
+        wanted = os.path.realpath(default) if rewritten(default) else default
+        if current is None and wanted == default:
+            return  # nothing to fix: leave it undecided, so a TMPDIR set later is still obeyed
+        # tempfile.tempdir only ever goes from one usable folder to another, in one assignment:
+        # to the fixed path, or, when TMPDIR has changed since our choice, to the new folder.
+        if current != wanted:
+            tempfile.tempdir = wanted
+        _our_temp_folder = wanted
+
+
+# Called when twoface is imported and again before each document's OCR (engine.verify_pdf):
+# TMPDIR can change in between, and a later "/tmp" would otherwise leave every crop unreadable.
+_our_temp_folder: Optional[str] = None  # the folder chosen here, to tell it from the program's own choice
+_temp_folder_lock = threading.Lock()
+_keep_tesseract_temp_files_findable()
 
 
 @dataclass
@@ -48,8 +123,41 @@ class OcrResult:
     source: str = "crop"            # "crop" | "label" | "reread" | "none"
     png: Optional[bytes] = None     # the crop, for the Layer-3 tiebreaker
     error: bool = False
+    skipped: bool = False           # not read, or not read to the end: the document's OCR budget was spent
     all_values: list[str] = field(default_factory=list)  # every value seen in the crop
     alt_values: list[str] = field(default_factory=list)  # values seen by re-reads (for agreement)
+
+
+class OcrBudgetSpent(Exception):
+    """This document has used all the OCR it may use."""
+
+
+class OcrBudget:
+    """What one document may still spend on OCR: Tesseract runs, and pixels handed to them.
+
+    One budget per call of `verify_pdf`, passed down to every Tesseract run. (Not a module
+    variable: the MCP server checks documents on several threads.) Once a run is refused,
+    every later one is refused too, so a document is checked up to a point and not in patches.
+    """
+
+    def __init__(self, runs: Optional[int] = None, pixels: Optional[int] = None) -> None:
+        self.runs = MAX_OCR_RUNS if runs is None else runs
+        self.pixels = MAX_OCR_PIXELS if pixels is None else pixels
+        self.spent = False
+
+    def take(self, pixels: int) -> None:
+        """Pay for one Tesseract run on a picture of `pixels` pixels, or raise OcrBudgetSpent."""
+        if self.spent or self.runs < 1 or self.pixels < pixels:
+            self.spent = True
+            raise OcrBudgetSpent
+        self.runs -= 1
+        self.pixels -= pixels
+
+
+def not_checked() -> OcrResult:
+    """The reading of a field that the budget did not reach. `ink=True`: we do not know that
+    nothing is printed there."""
+    return OcrResult(source="none", ink=True, skipped=True)
 
 
 # --- geometry -------------------------------------------------------------------
@@ -149,6 +257,12 @@ def _prepare(page: "pymupdf.Page", clip: pymupdf.Rect, dpi: int = DPI, binarize:
 _PSM_ORDER = (7, 8, 13)
 
 
+def _timed_out(exc: RuntimeError) -> bool:
+    """pytesseract stops a run that passes its time limit and raises a plain RuntimeError.
+    (Its other errors are TesseractError, a subclass: those mean Tesseract itself failed.)"""
+    return type(exc) is RuntimeError and "timeout" in str(exc).lower()
+
+
 _tesseract_answers = False  # set once the program has answered; it is not asked again
 
 
@@ -171,8 +285,11 @@ def require_tesseract() -> None:
     _tesseract_answers = True
 
 
-def _tesseract(img: Image.Image, kind: str, fallbacks: bool = True, psm: Optional[int] = None) -> tuple[str, float, list[str]]:
-    """Return (joined text, mean confidence, the separate words)."""
+def _tesseract(img: Image.Image, kind: str, fallbacks: bool = True, psm: Optional[int] = None,
+               budget: Optional[OcrBudget] = None) -> tuple[str, float, list[str]]:
+    """Return (joined text, mean confidence, the separate words). Every run is paid for from
+    `budget` first. OcrBudgetSpent means this run was not started, or was stopped at its
+    time limit; either way OCR is over for the document."""
     import pytesseract
     from pytesseract import Output
 
@@ -180,7 +297,18 @@ def _tesseract(img: Image.Image, kind: str, fallbacks: bool = True, psm: Optiona
     order = (psm,) if psm else (_PSM_ORDER if fallbacks else _PSM_ORDER[:1])
     for mode in order:
         cfg = f"--psm {mode} -c tessedit_char_whitelist={whitelist}"
-        data = pytesseract.image_to_data(img, config=cfg, output_type=Output.DICT)
+        if budget is not None:
+            budget.take(img.width * img.height)
+        try:
+            data = pytesseract.image_to_data(img, config=cfg, output_type=Output.DICT, timeout=TESSERACT_TIMEOUT)
+        except RuntimeError as exc:
+            if not _timed_out(exc):
+                raise
+            # One picture took as long as hundreds of normal ones. Whatever is in it, this
+            # document costs more than a document may: stop here, as when the budget is spent.
+            if budget is not None:
+                budget.spent = True
+            raise OcrBudgetSpent from exc
         words, confs = [], []
         for t, c in zip(data["text"], data["conf"]):
             if t.strip():
@@ -200,14 +328,14 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI,
-             psm: Optional[int] = None, binarize: bool = False, rotate: int = 0) -> OcrResult:
+def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI, psm: Optional[int] = None,
+             binarize: bool = False, rotate: int = 0, budget: Optional[OcrBudget] = None) -> OcrResult:
     clip = _display_clip(page, box)
     if clip is None:
         return OcrResult(source="none")
     img, ink = _prepare(page, clip, dpi, binarize, rotate)
     # A blank crop (no ink) can't hide a value, so don't spend fallback calls on it.
-    text, conf, words = _tesseract(img, kind, fallbacks=ink, psm=psm)
+    text, conf, words = _tesseract(img, kind, fallbacks=ink, psm=psm, budget=budget)
     values = values_in(kind, text, words)
     return OcrResult(text=text, value=extract_value(kind, text), conf=conf, ink=ink, png=_png(img),
                      all_values=values)
@@ -266,11 +394,12 @@ def _rotations(page: "pymupdf.Page", cand: Candidate) -> tuple[int, ...]:
 
 # --- public ---------------------------------------------------------------------------
 
-def read_candidate(page: "pymupdf.Page", cand: Candidate) -> OcrResult:
-    """OCR what a human sees where `cand` sits (with label-anchored recovery)."""
+def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBudget] = None) -> OcrResult:
+    """OCR what a human sees where `cand` sits (with label-anchored recovery). If `budget`
+    runs out before the reading is done, the result says `skipped`."""
     try:
         dpi = _dpi_for(cand)
-        results = [_ocr_box(page, box, cand.kind, dpi, rotate=rot)
+        results = [_ocr_box(page, box, cand.kind, dpi, rotate=rot, budget=budget)
                    for box in _crop_boxes(cand, page) for rot in _rotations(page, cand)]
         with_value = [r for r in results if r.value]
         if with_value:
@@ -279,23 +408,28 @@ def read_candidate(page: "pymupdf.Page", cand: Candidate) -> OcrResult:
         best = OcrResult(source="none", ink=any(r.ink for r in results))
         region = _label_region(cand, page)
         if region is not None:
-            rec = _ocr_box(page, region, cand.kind)
+            rec = _ocr_box(page, region, cand.kind, budget=budget)
             if rec.value:
                 rec.source = "label"
                 return rec
         return best
+    except OcrBudgetSpent:
+        return not_checked()
     except Exception:
         # Tesseract missing or crashed: say "unknown", never "nothing visible".
         return OcrResult(source="none", ink=True, error=True)
 
 
-def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult) -> OcrResult:
+def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult, budget: Optional[OcrBudget] = None) -> OcrResult:
     """Called only when the first reading disagrees with the agent.
 
     Tries a few honest alternative readings. If ANY of them shows the agent's
     value, the pixels support the text layer and we return that reading
     (source="reread"). Otherwise we return `first`, with every alternative value
     recorded in `alt_values` so reconcile can check the disagreement is stable.
+
+    If `budget` runs out part-way, the result says `skipped`: a second look that was cut
+    short has confirmed nothing, so the field is "not checked", never "a mismatch".
     """
     agent_norm = cand.agent_norm
     for v in first.all_values:
@@ -322,13 +456,20 @@ def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult) -> OcrResult
                 (wide, SMALL_DPI, 7, True),
             ):
                 for rot in rots:
-                    res = _ocr_box(page, b, cand.kind, dpi, psm=psm, binarize=binarize, rotate=rot)
+                    res = _ocr_box(page, b, cand.kind, dpi, psm=psm, binarize=binarize, rotate=rot, budget=budget)
                     for v in res.all_values:
                         if normalize(cand.kind, v, cand.masked) == agent_norm:
                             res.value, res.source = v, "reread"
                             return res
                     alts.extend(res.all_values)
+    except OcrBudgetSpent:
+        return not_checked()
     except Exception:
-        pass
+        # Tesseract crashed part-way through the second look, the one that clears an honest
+        # number of a first misreading. Say so: reconcile then makes the field REVIEW, with the
+        # first reading as an unconfirmed one, and the engine counts the failure. Without the
+        # flag a number under a minor label went through as PASS, and a first misreading of
+        # an honest scan stood as a mismatch.
+        first.error = True
     first.alt_values = alts
     return first

@@ -296,11 +296,26 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
     return out
 
 
-def dedupe_names(names: list[str]) -> list[str]:
-    """Make names unique with _2, _3 ... (safe_values is keyed by name)."""
-    seen: dict[str, int] = {}
+def dedupe_names(names: list[str], made_up: Optional[list[bool]] = None) -> list[str]:
+    """Make names unique with _2, _3 ... (safe_values is keyed by name).
+
+    `made_up[i]` says that names[i] did not come from a label: find_candidates called an
+    unlabelled amount "amount_1". A made-up name, whether from there or a _2 added here, is
+    never one that is already used, and never one that a labelled field has. Otherwise
+    "total", "total" and a field really labelled "Total 2" would give two fields the key
+    "total_2", or hand the second "total" the key that belongs to "Total 2"; and an unlabelled
+    amount would take "amount_1" from the field labelled "Amount 1".
+    """
+    made_up = made_up or [False] * len(names)
+    counts: dict[str, int] = {}
+    real = {n for n, invented in zip(names, made_up) if not invented}
+    used: set[str] = set()
     result = []
-    for n in names:
-        seen[n] = seen.get(n, 0) + 1
-        result.append(n if seen[n] == 1 else f"{n}_{seen[n]}")
+    for n, invented in zip(names, made_up):
+        name = n
+        while name in used or ((invented or name != n) and name in real):
+            counts[n] = counts.get(n, 1) + 1
+            name = f"{n}_{counts[n]}"
+        used.add(name)
+        result.append(name)
     return result

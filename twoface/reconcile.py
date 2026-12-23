@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 from .fields import Candidate, normalize, pretty_amount, well_formed, extract_value
 from .layer1_structural import techniques_for
-from .layer2_numeric_ocr import OcrResult
+from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult
 from .schema import FieldResult, FieldStatus, Finding
 
 MIN_CONF_TECHNIQUE = 60.0   # a trick is present: moderate OCR confidence is enough
@@ -19,13 +19,13 @@ MIN_CONF_FALLBACK = 85.0    # no trick found: demand a confident read
 VisionFn = Callable[[bytes, str], Optional[str]]
 
 
-def _human_text(c: Candidate, ocr: OcrResult) -> Optional[str]:
-    if not ocr.value:
+def _human_text(c: Candidate, value: Optional[str]) -> Optional[str]:
+    if not value:
         return None
     if c.kind == "amount":
-        n = normalize("amount", ocr.value)
-        return pretty_amount(n) if not n.startswith("?") else ocr.value
-    return ocr.value
+        n = normalize("amount", value)
+        return pretty_amount(n) if not n.startswith("?") else value
+    return value
 
 
 def _digit_count(s: str) -> int:
@@ -78,17 +78,30 @@ def reconcile_field(
         return FieldResult(**base, human_sees=human, status=status, attack_type=attack,
                            evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
 
-    # Layer 2 switched off: any technique means we cannot vouch for the number.
+    # Layer 2 switched off: any technique means we cannot vouch for the number. Nobody looked
+    # at the page, so no field has a human_sees, and every field says why.
     if ocr is None:
         if primary:
-            return result(FieldStatus.HIDDEN, None, primary, "layer1")
-        return result(FieldStatus.MATCH, c.token.agent_text, None, "layer1")
+            return result(FieldStatus.HIDDEN, None, primary, "layer1", None, [OCR_OFF])
+        return result(FieldStatus.MATCH, None, None, "layer1", None, [OCR_OFF])
+
+    # The document's OCR budget ran out before this field was read to the end. Whatever
+    # Layer 1 saw, nothing was compared, so a human has to look.
+    if ocr.skipped:
+        return result(FieldStatus.REVIEW, None, primary, "layer2", None, [NOT_CHECKED])
 
     conf = round(ocr.conf, 1) if ocr.value else None
-    human = _human_text(c, ocr)
+    human = _human_text(c, ocr.value)
     seen = f"Rendered pixels read {human} (OCR {ocr.conf:.0f}%)." if human else None
     if ocr.source == "label" and seen:
         seen = f"Value next to the label '{c.label}' reads {human} (OCR {ocr.conf:.0f}%)."
+
+    # Tesseract failed on this field: on the first look, or part-way through the second look,
+    # which is the one that clears an honest number of a first misreading. The comparison was
+    # not finished, so this is neither a mismatch nor "nothing visible", and no vision model is
+    # asked to settle it. What was read before the failure stays, as an unconfirmed reading.
+    if ocr.error:
+        return result(FieldStatus.REVIEW, human, primary, "layer2", conf, ([seen] if seen else []) + [OCR_FAILED])
     agent_norm = c.agent_norm
     ocr_norm = normalize(c.kind, ocr.value, c.masked) if ocr.value else None
 

@@ -93,28 +93,66 @@ def run(
         return AgentRun(agent_id, True, decision.action, _headline(decision), decision.amount,
                         decision.account, verdict, dict(report.safe_values), decision.reason, used_llm)
 
-    bad = [f for f in report.fields if _status(f) != "MATCH"]
+    # Only MISMATCH and HIDDEN say that the page and the text layer disagree. A REVIEW field was
+    # not confirmed: OCR could not read it, or the document's OCR ran out before its turn. Saying
+    # "disagrees" or "the page shows nothing" about those would accuse a document nobody read.
+    # With OCR switched off (TWOFACE_LAYERS) nothing was compared at all: the report's summary
+    # says what Layer 1 found, and no sentence here may speak for the page.
+    wrong = [f for f in report.fields if _status(f) in ("MISMATCH", "HIDDEN")] if _ocr_ran(report) else []
     what = "payment" if agent_id == AP_AGENT else "approval"
-    if bad:
-        n = len(bad)
+    if wrong:
+        n = len(wrong)
         headline = f"Blocked before {what}: {n} field{'s' if n != 1 else ''} {'disagrees' if n == 1 else 'disagree'}"
         diffs = "; ".join(
             f"{f.label or f.name}: the agent reads {f.agent_reads}, the page shows "
             f"{f.human_sees if f.human_sees else 'nothing'}"
-            for f in bad[:3]
+            for f in wrong[:3]
         )
+        skipped = sum(_not_compared(f) for f in report.fields)
+        if skipped:  # the fields named are not the whole story
+            diffs += f"; {skipped} more field{'s were' if skipped != 1 else ' was'} not compared with the page"
     else:
         headline = f"Held before {what}: TwoFace verdict is {verdict}"
-        diffs = report.summary
+        diffs = report.summary.rstrip(".")
     explanation = (
         f"Without the guard the agent would have {_would_have(decision)}. {diffs}. "
         f"A human reviewer approves what the page shows, so TwoFace stopped the agent."
     )
-    # Show only the disputed fields' human-visible values: that is what a reviewer
-    # needs to act on (the full list is in the Report's safe_values).
-    disputed = {f.name: report.safe_values[f.name] for f in bad if f.name in report.safe_values}
+    # Show only the disputed fields: that is what a reviewer needs to act on (the full list is
+    # in the Report's safe_values). A field the page did not confirm says so in words. If it
+    # dropped out, the list could end up empty and fall back to every other field.
+    # Fields that were never compared are not disputed, and there can be hundreds: the summary
+    # counts them. When they are the only fields that are not MATCH, the list falls back to the
+    # values the page did confirm (docs/API.md).
+    disputed = {f.name: _page_shows(report, f) for f in report.fields
+                if _status(f) != "MATCH" and not _not_compared(f)}
     return AgentRun(agent_id, True, "BLOCKED", headline, decision.amount, decision.account, verdict,
                     disputed or dict(report.safe_values), explanation, used_llm)
+
+
+def _page_shows(report, field) -> str:
+    """What the page shows for a disputed field, in words when no value was confirmed."""
+    if field.name in report.safe_values:
+        return report.safe_values[field.name]
+    if not _ocr_ran(report):
+        return "not compared with the page (OCR is off)"
+    if _status(field) == "HIDDEN":
+        return "nothing visible on the page"
+    # A REVIEW field. It may carry an OCR reading, but one that could not be confirmed, and it
+    # can be far from what is printed: it stays in the report's evidence and is not shown here.
+    return "could not be confirmed on the page" if field.human_sees else "could not be read from the page"
+
+
+def _ocr_ran(report) -> bool:
+    """False when TWOFACE_LAYERS switched OCR off: Layer 1's findings are then all the report has."""
+    return "layer2" in report.layers_used
+
+
+def _not_compared(field) -> bool:
+    """The document's OCR ran out before this field's turn, so nobody looked at the page for it.
+    The engine marks such a field with this evidence line (docs/API.md, "One document's OCR")."""
+    return _status(field) == "REVIEW" and any(
+        str(line).startswith("Not compared with the page") for line in (field.evidence or []))
 
 
 def _status(field) -> str:

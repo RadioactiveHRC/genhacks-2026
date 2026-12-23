@@ -4,6 +4,15 @@ import type { AgentRun, FieldResult, PageImage, Report, VerifyResponse } from ".
 
 export const isBad = (f: FieldResult) => f.status === "MISMATCH" || f.status === "HIDDEN";
 const statusClass = (f: FieldResult) => (isBad(f) ? "bad" : f.status === "REVIEW" ? "warn" : "ok");
+// What to print for the page's side of a field. "Nothing" is a claim about the page, and only a
+// HIDDEN field makes it. A REVIEW field with no value was not read, or, once the document had used
+// up its OCR, was not looked at (docs/API.md, "One document's OCR").
+// A REVIEW field's value is an OCR reading that could not be confirmed, so it is labelled as one.
+// With OCR switched off (TWOFACE_LAYERS=1) no field was compared, whatever its status says.
+const notCompared = (f: FieldResult) => f.evidence.some((line) => line.startsWith("Not compared with the page"));
+const seen = (f: FieldResult) => (f.status === "REVIEW" && f.human_sees ? `${f.human_sees} (unsure reading)` : f.human_sees);
+const pageShows = (f: FieldResult, nothing: string) =>
+  seen(f) ?? (notCompared(f) ? "not compared" : f.status !== "REVIEW" ? nothing : "could not be read");
 
 // ---------------------------------------------------------------- verdict banner
 const VERDICT_COPY = { BLOCK: "BLOCK", REVIEW: "REVIEW", PASS: "PASS" } as const;
@@ -41,7 +50,7 @@ function PageOverlay({ page, report, selected, onSelect }: {
         return (
           <button key={f.id} style={style}
             className={`box ${statusClass(f)} ${selected === f.id ? "sel" : ""}`}
-            aria-label={`${f.label || f.name}: ${f.status}. Human sees ${f.human_sees ?? "nothing"}, agent reads ${f.agent_reads}`}
+            aria-label={`${f.label || f.name}: ${f.status}. Human sees ${pageShows(f, "nothing")}, agent reads ${f.agent_reads}`}
             onClick={() => onSelect(f.id)} />
         );
       })}
@@ -120,7 +129,7 @@ export function FieldDetail({ field }: { field: FieldResult | null }) {
     <section className={`card detail ${cls}`} aria-live="polite">
       <h2>{field.label || field.name} <span className={`pill ${cls}`}>{field.status}</span></h2>
       <div className="vs">
-        <div><div className="muted">Human sees</div><div className="big">{field.human_sees ?? "nothing (not visible)"}</div></div>
+        <div><div className="muted">Human sees</div><div className="big">{pageShows(field, "nothing (not visible)")}</div></div>
         <div><div className="muted">Agent reads</div><div className={`big ${isBad(field) ? "red" : ""}`}>{field.agent_reads}</div></div>
       </div>
       {field.attack_type && (
@@ -147,7 +156,7 @@ export function FieldTable({ fields, selected, onSelect }: { fields: FieldResult
             <tr key={f.id} className={selected === f.id ? "sel" : ""} tabIndex={0}
               onClick={() => onSelect(f.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onSelect(f.id)}>
               <td>{f.label || f.name}</td>
-              <td className="mono">{f.human_sees ?? "—"}</td>
+              <td className="mono">{pageShows(f, "—")}</td>
               <td className={`mono ${isBad(f) ? "red" : ""}`}>{f.agent_reads}</td>
               <td><span className={`pill ${statusClass(f)}`}>{f.status}</span></td>
               <td>{f.attack_type ? attackName(f.attack_type) : "—"}</td>
@@ -177,8 +186,8 @@ function RunCard({ title, run, loading, guard }: { title: string; run?: AgentRun
         <div className="run-head">{who}: {run.action}{run.amount ? ` ${run.amount}` : ""}{run.account ? ` → account ${run.account}` : ""}</div>
       )}
       <p>{run.headline}</p>
-      {blocked && run.safe_values && (
-        <div className="safe"><div className="muted">The human-visible values</div>
+      {blocked && run.safe_values && Object.keys(run.safe_values).length > 0 && (
+        <div className="safe"><div className="muted">What the page shows</div>
           <ul>{Object.entries(run.safe_values).map(([k, v]) => <li key={k}><span>{k.replace(/_/g, " ")}</span> <b className="mono">{v}</b></li>)}</ul></div>
       )}
       <p className="muted">{run.explanation}</p>

@@ -13,20 +13,19 @@ file system refuses, and /api/benchmark.
 --burst first sends 7 requests at once, before anything is cached. That's what
 happens when several judges open the demo right after a deploy.
 
---hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page,
-a page 1,000,000 points square, a 600 pt amount, five large pages of noise (their previews
-came back as 160 MB of JSON), a label followed by 700 spaces (it once froze the server for
-most of a minute), an upload in chunks that declares no size and never ends (the server
-must answer 413 at its limit; behind a proxy that holds an upload back until it is
-complete this cannot pass, so it only counts against a local server), 12 uploads of a 5 MB
-noisy "scan" one after another, and two storms of 40 uploads at once (a PDF padded to the
-5 MB cap, then the scan). The 12 in a row must all be checked: the server used to keep up
-to 256 MB of pages it had already decoded, and was killed.
-A storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and
-/api/health keeps answering. Only use it on a build with the pixel caps and the store
-clean-up (twoface/render.py), the preview limit (twoface/api.py) and the upload gate
-(twoface/gate.py); an older build goes down. It uploads about 450 MB in all, so on a shared
-live site pass a smaller --row-size and --storm-size (0 skips that part).
+--hostile also sends what used to OOM-kill a 512 MB container: a 100 x 100 inch page, a page 1,000,000 points
+square, a 600 pt amount, five large pages of noise (their previews came back as 160 MB of JSON), a label
+followed by 700 spaces (it once froze the server for most of a minute), 200 amounts in 0.6 pt type (60 of them
+once kept Tesseract busy for 47 s; the check must now stop after a fixed amount of work), 300 honest amounts in
+24 pt type (too much to check, so the only right answer is REVIEW), an upload in chunks that declares no size
+and never ends (the server must answer 413 at its limit; behind a proxy that holds an upload back until it is
+complete this cannot pass, so it only counts against a local server), 12 uploads of a 5 MB noisy "scan" one
+after another, and two storms of 40 uploads at once (a PDF padded to the 5 MB cap, then the scan). The 12 in a
+row must all be checked: the server used to keep up to 256 MB of pages it had already decoded, and was killed. A
+storm passes when every upload ends as 200 or as a clean 503 with Retry-After, and /api/health keeps answering.
+Only use it on a build with the pixel caps and the store clean-up (twoface/render.py), the preview limit
+(twoface/api.py) and the upload gate (twoface/gate.py); an older build goes down. It uploads about 450 MB in
+all, so on a shared live site pass a smaller --row-size and --storm-size (0 skips that part).
 
 Last, --hostile checks the upload sandbox (scripts/smoke_sandbox.py), and only on a server
 whose /api/health says it is on: without it these files take the server down, so the checks
@@ -59,7 +58,7 @@ import httpx
 import pymupdf
 
 import smoke_sandbox
-from smoke_pdfs import MB, make_noise_pdf, make_pdf, make_scan_pdf, preview_of, raw_pdf
+from smoke_pdfs import MB, make_amounts_pdf, make_noise_pdf, make_pdf, make_scan_pdf, not_compared, preview_of, preview_problem, raw_pdf
 
 # scenario id -> (verdict, field name, human sees, agent reads)
 EXPECTED = {
@@ -77,6 +76,7 @@ AGENT_EXPECTED = {
 }
 PREVIEW_PIXELS = 2_500_000  # twoface.render.MAX_PAGE_PIXELS
 PREVIEW_BYTES = MB          # twoface.api.MAX_PREVIEW_BYTES: one page's picture, before base64
+PREVIEW_SIDE = 30_000       # twoface.render.MAX_SIDE_PIXELS
 
 
 class Smoke:
@@ -169,18 +169,22 @@ class Smoke:
         body = r.json()
         return r.status_code == 200 and isinstance(body, dict) and "headline" in body, f"{r.status_code} keys {sorted(body)[:6]}"
 
-    def hostile_page(self, side_pt: float = 7200) -> tuple[bool, str]:
+    def hostile_page(self, side_pt: float = 7200, height_pt: float = 0) -> tuple[bool, str]:
         """A 100 x 100 inch page: its 110 DPI preview alone would need 363 MB. A page
-        1,000,000 points square is worse: at 1 DPI, the lowest whole DPI, it is still 552 MB."""
+        1,000,000 points square is worse: at 1 DPI, the lowest whole DPI, it is still 552 MB.
+        A strip (very long, a few points high) has few pixels but one enormous side."""
         doc = pymupdf.open()
-        doc.new_page(width=side_pt, height=side_pt).insert_text((72, 72), "Total due: $4,200.00", fontsize=12)
+        at, size = ((2, 8), 6) if height_pt else ((72, 72), 12)
+        doc.new_page(width=side_pt, height=height_pt or side_pt).insert_text(at, "Total due: $4,200.00", fontsize=size)
         r = self.upload("/api/verify", doc.tobytes(), "huge-page.pdf")
         doc.close()
         if r.status_code != 200:
             return False, f"{r.status_code} {r.text[:100]}"
         page = r.json()["pages"][0]
         kind, _, width, height = preview_of(page)
-        return width * height <= PREVIEW_PIXELS, f"200, {kind} preview {width}x{height} px at {page['dpi']} DPI"
+        problem = preview_problem(page)
+        ok = width * height <= PREVIEW_PIXELS and max(width, height) <= PREVIEW_SIDE and not problem
+        return ok, f"200, {kind} preview {width}x{height} px at {page['dpi']} DPI" + (f"; {problem}" if problem else "")
 
     def hostile_noise(self) -> tuple[bool, str]:
         """Five large pages of noise: each preview must fit the limit, so the answer stays small."""
@@ -191,11 +195,12 @@ class Smoke:
         if r.status_code != 200:
             return False, f"{r.status_code} {r.text[:100]}"
         previews = [preview_of(page) for page in r.json()["pages"]]
+        problems = [p for p in map(preview_problem, r.json()["pages"]) if p]
         largest = max(size for _, size, _, _ in previews)
         kinds = ", ".join(sorted({kind for kind, _, _, _ in previews}))
-        ok = len(previews) == 5 and largest <= PREVIEW_BYTES and len(r.content) <= 8 * MB
+        ok = len(previews) == 5 and largest <= PREVIEW_BYTES and len(r.content) <= 8 * MB and not problems
         return ok, (f"200 in {took:.1f}s for a {len(data) / MB:.1f} MB PDF: 5 previews ({kinds}), largest {largest / MB:.2f} MB, "
-                    f"answer {len(r.content) / MB:.1f} MB{smoke_sandbox.note(r)}")
+                    f"answer {len(r.content) / MB:.1f} MB{smoke_sandbox.note(r)}" + "".join(f"; {p}" for p in problems[:2]))
 
     def hostile_type(self) -> tuple[bool, str]:
         """One 600 pt amount: Layer 2's OCR crop used to be 80-226 megapixels."""
@@ -280,6 +285,25 @@ class Smoke:
             slowest = max(slowest, time.perf_counter() - start)
             seen.append(f"{agent} {r.status_code} {r.json().get('action') if r.status_code == 200 else r.text[:60]}")
         return slowest < limit and all(" 200 " in line for line in seen), f"{'; '.join(seen)}; slowest {slowest:.2f}s (limit {limit:.0f}s)"
+
+    def too_much_ocr(self, data: bytes, verdicts: tuple[str, ...], limit: float = 90.0) -> tuple[bool, str]:
+        """A document that needs more OCR than one document gets. One PDF is checked at a time,
+        and 60 amounts in 0.6 pt type once held the server for 47 s. The engine now stops after
+        a fixed amount of work and says which numbers it did not compare. Those must not be
+        handed on as safe values, and the verdict must be one of `verdicts`. For an honest
+        document that is REVIEW alone: PASS would make "too costly to check" a way through,
+        and BLOCK would accuse a document nobody finished reading."""
+        start = time.perf_counter()
+        r = self.upload("/api/verify", data, "amounts.pdf")
+        took = time.perf_counter() - start
+        if r.status_code != 200:
+            return False, f"{r.status_code} {r.text[:100]}"
+        report = r.json()["report"]
+        skipped = not_compared(report)
+        as_safe = sum(f["name"] in report["safe_values"] for f in skipped)
+        ok = took < limit and 0 < len(skipped) < len(report["fields"]) and report["verdict"] in verdicts and not as_safe
+        return ok, (f"{len(report['fields'])} in {took:.1f}s (limit {limit:.0f}s): verdict {report['verdict']}, "
+                    f"{len(skipped)} numbers not compared with the page, {as_safe} of those given as safe values")
 
     def odd_paths(self) -> tuple[bool, str]:
         """Paths the file system refuses (a null byte, a name of 300 letters) are not ours to
@@ -422,8 +446,14 @@ class Smoke:
             self.check("POST /api/verify with a page 1,000,000 points square -> 200, smaller preview",
                        lambda: self.hostile_page(1_000_000))
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
+            self.check("POST /api/verify with a strip 4,000,000 x 10 points -> 200, no side over 30,000 px",
+                       lambda: self.hostile_page(4_000_000, 10))
             self.check("POST /api/verify with five large pages of noise -> 200, a small answer", self.hostile_noise)
             self.check("POST /api/agent, a label and 700 spaces -> an answer within 5 s", self.hostile_spaces)
+            self.check("POST /api/verify with 200 amounts in 0.6 pt type -> stopped after a fixed amount of OCR",
+                       lambda: self.too_much_ocr(make_amounts_pdf(0.6), ("BLOCK", "REVIEW")))
+            self.check("POST /api/verify with 300 honest amounts in 24 pt type -> REVIEW: too much to check is not PASS",
+                       lambda: self.too_much_ocr(make_amounts_pdf(24, rows=20, cols=3, lead=34), ("REVIEW",)))
             self.check("POST /api/verify in chunks, no declared size, never finished -> 413 at the limit",
                        self.no_declared_size, required=self.local)
         scan = make_scan_pdf() if hostile and (row_size > 0 or storm_size > 0) else b""

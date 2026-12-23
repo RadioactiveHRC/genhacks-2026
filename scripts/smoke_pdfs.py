@@ -80,12 +80,53 @@ def make_noise_pdf(pages: int = 5, side_px: int = 2826) -> bytes:
     return data
 
 
+def make_amounts_pdf(size: float, pages: int = 5, rows: int = 40, cols: int = 1, lead: float = 17) -> bytes:
+    """Pages of amounts in `size` pt type, `rows` by `cols` to a page. In one column each has
+    a label of normal size before it. At 0.6 pt nobody can read them, and Tesseract was run
+    about 18 times on large crops for each one. At 24 pt they are honest and easy to read,
+    but each crop is large, so the document has used up its OCR after about 100 of them."""
+    doc = pymupdf.open()
+    n = 0
+    for _ in range(pages):
+        page = doc.new_page()
+        for col in range(cols):
+            for row in range(rows):
+                n += 1
+                if cols == 1:
+                    page.insert_text((72, 60 + row * lead), f"Line {n}", fontsize=11)
+                page.insert_text((300 if cols == 1 else 60 + col * 180, 60 + row * lead), f"${1000 + n:,}.00", fontsize=size)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def not_compared(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fields the engine did not compare with the page: this document had used up its OCR."""
+    return [f for f in report["fields"] if any(line.startswith("Not compared with the page") for line in f["evidence"])]
+
+
 def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:
     """A page's preview from an answer: (png or jpeg, its bytes, width, height)."""
     head, b64 = page["image"].split(",", 1)
     data = base64.b64decode(b64)
     pix = pymupdf.Pixmap(data)
     return head.removeprefix("data:image/").removesuffix(";base64"), len(data), pix.width, pix.height
+
+
+def preview_problem(page: dict[str, Any]) -> str:
+    """What is wrong with a page's preview, or "". The data URL must name the kind of picture
+    its bytes are, and `dpi` must be the scale the picture was drawn at (a web app places its
+    overlay by it)."""
+    kind, _, width, height = preview_of(page)
+    data = base64.b64decode(page["image"].split(",", 1)[1])
+    real = "png" if data.startswith(b"\x89PNG") else "jpeg" if data.startswith(b"\xff\xd8") else "neither png nor jpeg"
+    if kind != real:
+        return f"the data URL says {kind}, the bytes are {real}"
+    want = (page["width"] * page["dpi"] / 72, page["height"] * page["dpi"] / 72)
+    # 2 pixels for rounding to whole pixels, 0.1% for the rounding of `dpi` itself (a long strip).
+    if any(abs(got - w) > max(2, 0.001 * w) for got, w in zip((width, height), want)):
+        return f"{width}x{height} px is not {page['width']}x{page['height']} pt at {page['dpi']} DPI"
+    return ""
 
 
 def raw_pdf(objects: list[bytes]) -> bytes:

@@ -23,7 +23,8 @@ from . import layer3_vision
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
-from .layer2_numeric_ocr import read_candidate, reread, require_tesseract
+from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
+                                  reread, require_tesseract)
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
@@ -159,9 +160,14 @@ def verify_pdf(
 
         vision: Optional[Callable[[bytes, str], Optional[str]]] = timed_vision if vision_on else None
 
+        if run_ocr:
+            _keep_tesseract_temp_files_findable()  # TMPDIR may have changed since the import (macOS)
+        budget = OcrBudget()  # what this document may spend on OCR, over all its pages
+        unchecked = 0
         pages: list[PageInfo] = []
         fields: list[FieldResult] = []
         findings: list[Finding] = []
+        ocr_errors = 0  # fields where Tesseract was missing or crashed
         for page in doc:  # lazily loads one page at a time
             r = page.rect
             pages.append(PageInfo(index=page.number, width=float(r.width), height=float(r.height)))
@@ -183,9 +189,14 @@ def verify_pdf(
                 ocr = None
                 if run_ocr:
                     t = time.perf_counter()
-                    ocr = read_candidate(page, cand)
-                    if ocr.value is None or _disagrees(cand, ocr):
-                        ocr = reread(page, cand, ocr)  # try harder before accusing anyone
+                    if budget.spent:
+                        ocr = not_checked()  # no crop is even drawn for it
+                    else:
+                        ocr = read_candidate(page, cand, budget)
+                        if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
+                            ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
+                    unchecked += ocr.skipped
+                    ocr_errors += ocr.error
                     timings["layer2"] += (time.perf_counter() - t) * 1000
                 over_image = _over_image(cand.token.bbox, images)
                 page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
@@ -200,9 +211,9 @@ def verify_pdf(
             findings.extend(page_findings)
             free_pdf_cache()  # so a document never holds the decoded pictures of more than one page
 
-        for f, n in zip(fields, dedupe_names([f.name for f in fields])):
+        for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
-        verdict, risk, summary, safe = decide(fields, findings)
+        verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",

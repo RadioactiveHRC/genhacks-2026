@@ -10,8 +10,10 @@ import pdfs
 from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, render, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
 from twoface.errors import SettingError, TwoFaceError
+from twoface.fields import dedupe_names
 from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, capped_dpi, render_page_png
 from twoface.schema import FieldStatus, Report, Verdict
+from twoface.wrapper import safe_text
 
 
 def total(report):
@@ -83,6 +85,102 @@ def test_hidden_when_nothing_visible():
     r = verify_pdf(pdfs.build(painter))
     f = total(r)
     assert r.verdict == Verdict.BLOCK and f.status == FieldStatus.HIDDEN and f.human_sees is None
+    assert "total_due" not in r.safe_values  # nobody can see it, so there is no safe value to offer
+    assert "Total Due: [no value confirmed on the page: ask a person]" in safe_text(r)
+    assert "42,000" not in safe_text(r)
+
+
+def test_field_names_stay_unique_when_a_real_name_looks_made_up():
+    assert dedupe_names(["total", "total", "total"]) == ["total", "total_2", "total_3"]
+    for names in (["a", "a", "a_2"], ["a_2", "a", "a"], ["a", "a_2", "a", "a_2", "a_2_2"]):
+        out = dedupe_names(names)
+        assert len(set(out)) == len(names), (names, out)
+
+
+def test_a_made_up_name_never_takes_the_name_a_field_really_has():
+    """The second "Total" must not be called total_2 when a "Total 2" comes later: that
+    field would lose its own name, and safe_values would show one value under the other's."""
+    assert dedupe_names(["total", "total", "total_2"]) == ["total", "total_3", "total_2"]
+    assert dedupe_names(["total_2", "total", "total"]) == ["total_2", "total", "total_3"]
+    assert dedupe_names(["a", "a_2", "a", "a_2", "a_2_2"]) == ["a", "a_2", "a_3", "a_2_3", "a_2_2"]
+    assert dedupe_names(["total", "total", "total_2", "total_2"]) == ["total", "total_3", "total_2", "total_2_2"]
+    # find_candidates calls an unlabelled amount "amount_1". That name is made up as well,
+    # so a field labelled "Amount 1" keeps it, wherever the two stand.
+    assert dedupe_names(["amount_1", "amount_1"], [True, False]) == ["amount_1_2", "amount_1"]
+    assert dedupe_names(["amount_1", "amount_1"], [False, True]) == ["amount_1", "amount_1_2"]
+    assert dedupe_names(["amount_1", "amount_2"], [True, True]) == ["amount_1", "amount_2"]
+
+
+def test_the_engine_tells_dedupe_names_which_names_it_made_up(monkeypatch):
+    """Without the second argument an unlabelled amount could take a labelled field's name."""
+    seen = {}
+
+    def spy(names, made_up=None):
+        seen["made_up"] = made_up
+        return dedupe_names(names, made_up)
+
+    monkeypatch.setattr(engine, "dedupe_names", spy)
+    report = verify_pdf(pdfs.build_footnotes())
+    assert report.fields and seen["made_up"] == [not f.label for f in report.fields]
+
+
+def test_ocr_failure_holds_a_key_field_for_review_and_offers_no_values(monkeypatch):
+    """If Tesseract is missing or crashes, nothing on the page was read. A document with a
+    key field (here "Total Due") is held for REVIEW, and safe_values is empty: the text
+    layer's values are never offered as what a human sees."""
+    from twoface import layer2_numeric_ocr
+
+    def crashed(*args, **kwargs):
+        raise RuntimeError("tesseract crashed")
+
+    monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
+    r = verify_pdf(pdfs.build(pdfs.invisible))
+    assert r.verdict == Verdict.REVIEW
+    assert r.fields and all(f.status == FieldStatus.REVIEW and f.human_sees is None for f in r.fields)
+    assert r.safe_values == {}
+
+
+def _price_list() -> bytes:
+    """Three amounts with no total, balance or account label: every field is 'minor'."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792), pageCompression=0)
+    c.setFont("Helvetica", 12)
+    for i, (item, price) in enumerate((("Widget", "$19.99"), ("Gadget", "$24.50"), ("Gizmo", "$7.25"))):
+        c.drawString(72, 692 - 30 * i, item)
+        c.drawString(300, 692 - 30 * i, price)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_ocr_failure_never_passes_even_with_only_minor_fields(monkeypatch):
+    """An unread minor field normally doesn't hold a document. A broken Tesseract does: the
+    check never ran, so the verdict can't be PASS."""
+    from twoface import layer2_numeric_ocr
+
+    pdf = _price_list()
+    ok = verify_pdf(pdf)
+    assert ok.verdict == Verdict.PASS and len(ok.fields) == 3  # the document itself is fine
+
+    def crashed(*args, **kwargs):
+        raise RuntimeError("tesseract crashed")
+
+    monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
+    r = verify_pdf(pdf)
+    assert r.verdict == Verdict.REVIEW and r.risk >= 50
+    assert r.summary == "REVIEW: OCR failed on 3 of 3 financial fields, so the page could not confirm them."
+    assert r.safe_values == {}
+
+
+def test_layer1_only_does_not_claim_a_match_with_the_page(monkeypatch, tmp_path):
+    """With OCR off (the ablation switch) Layer 1 cannot see a remapped font. The verdict stays
+    PASS, which is what the ablation measures, but the summary must not say the fields match
+    what a human sees."""
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")
+    r = verify_pdf(pdfs.build_remap(tmp_path))
+    assert r.verdict == Verdict.PASS and r.layers_used == ["layer1"]
+    assert "match what a human sees" not in r.summary
+    assert "OCR is off" in r.summary
 
 
 def test_homoglyph_zero_width_account():
@@ -184,7 +282,7 @@ def test_a_layer_that_is_off_really_does_not_run(monkeypatch, tmp_path):
     crop of the document to another company, so "off" must mean that nothing is sent."""
     ocr_runs, crops_sent = [], []
     real_ocr = engine.read_candidate
-    monkeypatch.setattr(engine, "read_candidate", lambda page, cand: ocr_runs.append(cand) or real_ocr(page, cand))
+    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, *rest: ocr_runs.append(cand) or real_ocr(page, cand, *rest))
     monkeypatch.setattr(engine.layer3_vision, "read_value", lambda png, kind: crops_sent.append(kind))
     monkeypatch.setenv("TWOFACE_VISION_PROVIDER", "gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
@@ -281,8 +379,8 @@ def test_a_checked_document_leaves_nothing_in_mupdfs_store(monkeypatch):
         at_page_start.append(pdfs.mupdf_store_bytes())
         return real_tokens(page)
 
-    def read(page, cand):
-        out = real_read(page, cand)
+    def read(page, cand, budget):
+        out = real_read(page, cand, budget)
         after_ocr.append(pdfs.mupdf_store_bytes())
         return out
 
@@ -297,8 +395,8 @@ def test_a_checked_document_leaves_nothing_in_mupdfs_store(monkeypatch):
 
 
 def test_a_failed_check_leaves_nothing_in_mupdfs_store(monkeypatch):
-    def fail_after_reading(page, cand):
-        layer2.read_candidate(page, cand)
+    def fail_after_reading(page, cand, budget):
+        layer2.read_candidate(page, cand, budget)
         raise RuntimeError("the check broke after a page was drawn")
 
     monkeypatch.setattr(engine, "read_candidate", fail_after_reading)
