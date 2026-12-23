@@ -125,7 +125,7 @@ export default function App() {
         {tab === "benchmark" && <BenchmarkPage />}
         {tab === "how" && <HowItWorks />}
       </main>
-      <footer>{mock ? "Mock mode: serving sample reports. " : ""}Synthetic data only.</footer>
+      <footer>{mock ? "Mock mode: serving sample reports. " : ""}Demo documents are synthetic.</footer>
     </div>
   );
 }
