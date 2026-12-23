@@ -26,6 +26,7 @@ from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
                                   reread, require_tesseract)
+from .page_reading import PageReading
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
@@ -185,6 +186,8 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         fields: list[FieldResult] = []
         findings: list[Finding] = []
         ocr_errors = 0  # fields where Tesseract was missing or crashed
+        reading = PageReading(doc)
+        unread: list[int] = []  # pages that were not read completely: never PASS
         for page in doc:  # lazily loads one page at a time
             r = page.rect
             pages.append(PageInfo(index=page.number, width=float(r.width), height=float(r.height)))
@@ -192,7 +195,10 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             vr = (r * page.derotation_matrix).normalize() if page.rotation else r
             visible: Box = (vr.x0, vr.y0, vr.x1, vr.y1)
             t = time.perf_counter()
+            reading.start()
             tokens = build_tokens(page)
+            if not reading.complete(page):
+                unread.append(page.number)
             timings["tokens"] += (time.perf_counter() - t) * 1000
 
             t = time.perf_counter()
@@ -230,7 +236,9 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
-        verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
+        unread = sorted({*unread, *reading.unread_in_tree(doc.page_count)})
+        verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr,
+                                              unread_pages=unread)
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",

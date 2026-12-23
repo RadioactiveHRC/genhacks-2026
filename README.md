@@ -78,6 +78,7 @@ flowchart LR
 4. **Verdict.**
    - **BLOCK** if any field is confirmed different or hidden.
    - **REVIEW** if a decision-critical field (total, balance, net pay, account, routing) can't be confirmed, or if the document needs more OCR than one document gets (600 Tesseract runs or 25 million pixels). The numbers it didn't reach are listed as not compared and are left out of `safe_values`, so a document can't pass by being too costly to check.
+   - **REVIEW** also if any page couldn't be read completely: a broken object, a content stream or font that is missing or damaged, something MuPDF skips that another reader would read, a page MuPDF gave up on, or a page in the page tree that MuPDF doesn't load. The report names the page. A `BLOCK` stays a `BLOCK`.
    - **PASS** otherwise.
 
 **Why not just OCR everything?** OCR alone quietly misreads digits on honest documents, and it can never prove tampering. Two signals do better: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, the disagreement *is* the evidence, and TwoFace hands back what a human sees.
