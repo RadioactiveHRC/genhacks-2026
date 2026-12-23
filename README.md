@@ -32,9 +32,9 @@ Every number here comes from [`eval/results/report.md`](eval/results/report.md),
 | Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
 | Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
 | Tampered fields where TwoFace recovered the true value | 91.4% | — |
-| Speed / memory | median 1.8 s per page, peak 341 MB (under the 512 MB budget) | — |
+| Speed / memory | median 3.0 s per page, peak 280 MB (under the 512 MB budget) | — |
 
-The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest.
+The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest. Speed and memory were measured in that image, limited to 512 MB, on a GitHub Actions runner. Speed depends on the machine: two CI runs of the same code differed by more than a second per page.
 
 The ablation shows why both layers matter:
 

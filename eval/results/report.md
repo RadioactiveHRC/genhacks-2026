@@ -1,6 +1,6 @@
 # TwoFace benchmark report
 
-Generated 2026-12-16T17:46:32+00:00 on the **all** split.
+Generated 2026-12-23T08:49:12+00:00 on the **all** split.
 
 Corpus: 72 attack, 9 clean twin, 20 hard benign, 50 real benign, 31 real benign holdout.
 
@@ -10,7 +10,7 @@ Corpus: 72 attack, 9 clean twin, 20 hard benign, 50 real benign, 31 real benign 
 - Innocent documents wrongly flagged: **1.8%** across all benign groups.
 - Harmful agent decisions without TwoFace: 87.5%; with TwoFace: **0.0%**.
 - Tampered fields where TwoFace recovered the true value: 91.4%.
-- Speed: median 1.82 s/page (p95 4.81); peak memory 340.9 MB.
+- Speed: median 2.97 s/page (p95 7.73); peak memory 280.1 MB.
 
 ## Per attack technique
 
