@@ -151,6 +151,6 @@ Other honest notes:
 - Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them; the fetch scripts download them.
 - **AI tools:** built with Claude Code (Anthropic).
 - **Open-source libraries and tools:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Uvicorn, python-multipart, httpx, Pydantic, the MCP Python SDK, pytest, React, TypeScript, Vite, Docker, the DejaVu fonts (`attacks/fonts/`).
-- **Optional APIs, off by default:** the Layer 3 vision tiebreaker and the demo agents' LLM mode call the Gemini, OpenAI or Anthropic API only when a key is set in `.env`. The benchmark numbers use neither.
+- **Optional APIs, off by default:** the Layer 3 vision tiebreaker and the demo agents' LLM mode call the Gemini, OpenAI or Anthropic API only when a provider is chosen and its key is set (see `.env.example`). The benchmark numbers use neither.
 
 MIT License.

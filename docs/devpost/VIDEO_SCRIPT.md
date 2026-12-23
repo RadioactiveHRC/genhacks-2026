@@ -1,15 +1,15 @@
 # Demo video script (target 2:50; the limit is 3:00)
 
-The hackathon page asks for a video of up to 3 minutes on YouTube or Vimeo, with embedding turned on, that shows the project working. So use the live site, not slides, for the middle 1:30. Presentation is 25% of the score.
+The hackathon page asks for a video of up to 3 minutes on YouTube or Vimeo, with embedding turned on, that shows the project working. So use the live site (or the Docker image on localhost, if the site is not up yet), not slides, for the middle 1:20. Presentation is 25% of the score.
 
-Every number below is from `eval/results/report.md`.
+Every benchmark number below is from `eval/results/report.md`.
 
 | Time | Shot (screen) | Voice-over |
 |---|---|---|
 | 0:00-0:15 | Invoice PDF open, "$4,200" circled | "This invoice says $4,200. A human approves it." |
 | 0:15-0:30 | Same PDF piped through a plain text extractor showing $42,000 | "But an AI agent reads $42,000, and a different bank account. Same file." |
 | 0:30-0:45 | Title card: TwoFace | "Agents read the text layer. People read the page. TwoFace catches the gap before the agent acts." |
-| 0:45-1:20 | Web demo: click the poisoned invoice scenario, overlay boxes appear, BLOCK | "For every amount and account we compare what the agent reads with what's painted. Here: invisible text. Blocked, and it shows the value a human sees." |
+| 0:45-1:20 | Web demo: click the poisoned invoice scenario, overlay boxes appear, BLOCK | "For the amounts and accounts it finds, TwoFace compares what the agent reads with what's painted. Here: invisible text. Blocked, and it shows the value a human sees." |
 | 1:20-1:45 | Agent toggle OFF vs ON in the web demo | "Without TwoFace, the AP agent pays the wrong amount. With it, the agent stops." |
 | 1:45-2:05 | Benchmark page | "We built 72 attacks with 8 hiding techniques. All 72 were blocked. Of 110 harmless documents, 2 went to review and none was blocked. On 31 real PDFs we never tuned on: zero false alarms." |
 | 2:05-2:25 | Terminal: `python -m twoface -- samples/*.pdf`, then the MCP or `@guard` snippet | "Drop it in anywhere: a CLI with CI exit codes, a REST API, a Python decorator, or an MCP tool for any agent." |

@@ -18,10 +18,10 @@ BENIGN = str(SAMPLES / "benign-invoice.pdf")
 POISONED = str(SAMPLES / "poisoned-invoice.pdf")
 
 
-def run_cli(*args: str) -> subprocess.CompletedProcess:
+def run_cli(*args: str, **more_env: str) -> subprocess.CompletedProcess:
     """The real thing: a new `python -m twoface` process, with the layers left at their default
     (no TWOFACE_LAYERS). --no-vision keeps a developer's API key from being used."""
-    env = {k: v for k, v in os.environ.items() if k != "TWOFACE_LAYERS"}
+    env = {k: v for k, v in os.environ.items() if k != "TWOFACE_LAYERS"} | more_env
     return subprocess.run([sys.executable, "-m", "twoface", "--no-vision", *args], cwd=ROOT, env=env,
                           capture_output=True, timeout=120)
 
@@ -75,9 +75,10 @@ def test_ocr_switched_off_never_exits_zero(monkeypatch, capsys):
     assert "TWOFACE_LAYERS turned OCR off" in captured.err
 
 
-def test_ocr_switched_off_is_not_printed_as_pass(monkeypatch, capsys):
+@pytest.mark.parametrize("options", [[], ["-v"]])
+def test_ocr_switched_off_is_not_printed_as_pass(options, monkeypatch, capsys):
     monkeypatch.setenv("TWOFACE_LAYERS", "1")
-    assert main([str(SAMPLES / "poisoned-paystub.pdf")]) == 1
+    assert main([*options, str(SAMPLES / "poisoned-paystub.pdf")]) == 1
     out = capsys.readouterr().out
     assert "[NO OCR]" in out and "PASS" not in out and "match what a human sees" not in out
 
@@ -117,12 +118,12 @@ def test_a_file_that_cannot_be_read_outranks_pass_and_review(tmp_path, monkeypat
 
 def test_with_ocr_off_no_line_speaks_for_the_page(monkeypatch, capsys):
     """Layer 1 alone calls the invisible total HIDDEN and every other number a MATCH. "Nothing
-    is visible" and "human sees" are claims about a page that nobody looked at."""
+    visible" and "the page is read as" are claims about a page that nobody looked at."""
     monkeypatch.setenv("TWOFACE_LAYERS", "1")
     assert main(["-v", POISONED]) == 2
     out = capsys.readouterr().out
     assert "BLOCK (Layer 1 only)" in out and out.count("not compared with the page (OCR is off)") == len(out.splitlines()) - 1
-    assert "nothing is visible" not in out and "human sees" not in out
+    assert "not visible" not in out and "is read as" not in out and "human sees" not in out
 
 
 def test_an_unsure_reading_is_not_printed_as_what_a_human_sees(monkeypatch, capsys):
@@ -136,7 +137,7 @@ def test_an_unsure_reading_is_not_printed_as_what_a_human_sees(monkeypatch, caps
     monkeypatch.setattr(pytesseract, "image_to_data", unsure)
     assert main([BENIGN]) == 1
     out = capsys.readouterr().out
-    assert "unsure OCR reading '$77.77'" in out and "human sees" not in out
+    assert "unsure OCR reading '$77.77'" in out and "is read as" not in out and "human sees" not in out
 
 
 def test_an_unread_field_is_not_called_invisible(capsys, monkeypatch):
@@ -149,7 +150,7 @@ def test_an_unread_field_is_not_called_invisible(capsys, monkeypatch):
     monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
     assert main([str(SAMPLES / "benign-invoice.pdf")]) == 1
     out = capsys.readouterr().out
-    assert "the page could not be read here" in out and "nothing is visible" not in out
+    assert "the page could not be read here" in out and "not visible" not in out
 
 
 
@@ -172,7 +173,8 @@ def test_the_worst_verdict_wins_whatever_the_order(files, capsys):
 def test_a_block_names_the_fields_that_differ(capsys):
     main([POISONED])
     lines = capsys.readouterr().out.splitlines()
-    assert "    MISMATCH total_due: agent reads '$42,000.00', human sees '$4,200.00' [invisible_text]" in lines
+    # "is read as", not "human sees": behind microscopic text OCR can return a piece of the number.
+    assert "    MISMATCH total_due: agent reads '$42,000.00', the page is read as '$4,200.00' [invisible_text]" in lines
     assert not any(line.startswith("    MATCH") for line in lines)  # matching fields only with -v
     main(["-v", POISONED])
     assert any(line.startswith("    MATCH    invoice_date:") for line in capsys.readouterr().out.splitlines())
@@ -254,7 +256,7 @@ def test_json_stays_json_when_the_pdf_is_damaged(tmp_path):
 
 
 @pytest.mark.parametrize("argv", [["-h.pdf", BENIGN], ["-h", BENIGN], ["--help", BENIGN], ["--js", BENIGN],
-                                  ["-v.pdf", BENIGN], ["--json.pdf", BENIGN]])
+                                  ["-v.pdf", BENIGN], ["--json.pdf", BENIGN], ["--help", "--json", BENIGN]])
 def test_a_file_named_like_an_option_never_gives_exit_zero(argv, capsys):
     """`-h.pdf` in a wildcard used to print the help and exit 0: "every file passed"."""
     with pytest.raises(SystemExit) as e:
@@ -339,7 +341,7 @@ def test_numbers_past_the_ocr_limit_are_counted_not_called_unreadable(tmp_path, 
     assert main([str(pdf)]) == 1  # REVIEW: a document is never PASS because it costs too much to check
     out = capsys.readouterr().out
     assert "4 more numbers were not compared with the page" in out
-    assert "could not be read" not in out and "nothing is visible" not in out
+    assert "could not be read" not in out and "not visible" not in out
     assert len(out.splitlines()) == 2  # the verdict line and the count: not one line per number
 
     assert main(["-v", str(pdf)]) == 1
@@ -366,3 +368,109 @@ def test_a_skipped_number_that_layer_1_flagged_keeps_its_own_line(tmp_path, monk
     assert "total_due: agent reads '$42,000.00', not compared with the page [invisible_text]" in out
     assert "4 more numbers were not compared with the page" in out and len(out.splitlines()) == 3
 
+
+# --- no way out of the program may say less than what happened
+
+
+def test_every_file_is_checked_however_many_there_are(capsys):
+    assert main([BENIGN, BENIGN, POISONED]) == 2
+    assert [line[:8] for line in capsys.readouterr().out.splitlines() if line.startswith("[")] == ["[PASS  ]"] * 2 + ["[BLOCK ]"]
+
+
+def _with_first_field(monkeypatch, status: str):
+    """The benign invoice's real report, with its first field given another status and no reading."""
+    real = engine.verify_pdf
+
+    def changed(source, **kwargs):
+        report = real(source, **kwargs)
+        field = report.fields[0]
+        field.status, field.human_sees = type(field.status)(status), None
+        return report
+
+    monkeypatch.setattr(engine, "verify_pdf", changed)
+
+
+def test_a_pass_still_lists_a_field_that_could_not_be_confirmed(monkeypatch, capsys):
+    """The engine lets a minor unconfirmed field through as PASS. The person must still see it."""
+    _with_first_field(monkeypatch, "REVIEW")
+    assert main([BENIGN]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("[PASS  ]") and lines[1].startswith("    REVIEW   ")
+
+
+def test_a_hidden_value_is_not_said_to_leave_the_page_empty(monkeypatch, capsys):
+    """Text placed off the page is HIDDEN, and the page can still print the true value elsewhere."""
+    _with_first_field(monkeypatch, "HIDDEN")
+    main([BENIGN])
+    out = capsys.readouterr().out
+    assert "this value is not visible on the page" in out and "nothing is visible" not in out
+
+
+def test_a_file_name_with_a_line_break_cannot_print_a_line_of_its_own(tmp_path, capsys):
+    planted = tmp_path / "x\n[PASS  ] invoice.pdf"
+    shutil.copy(POISONED, planted)
+    assert main([str(planted)]) == 2
+    out = capsys.readouterr().out
+    assert not any(line.startswith("[PASS") for line in out.splitlines()) and "x\\n[PASS  ] invoice.pdf" in out
+
+
+def test_a_name_the_terminal_cannot_show_does_not_stop_the_run(tmp_path):
+    """It used to end in UnicodeEncodeError: exit code 1 (REVIEW) for a poisoned file, and the
+    files after it were never checked."""
+    odd = tmp_path / "\u91d1.pdf"
+    shutil.copy(POISONED, odd)
+    done = run_cli(str(odd), BENIGN, PYTHONIOENCODING="latin-1")
+    out = done.stdout.decode("latin-1")
+    assert done.returncode == 2, done.stderr
+    assert "\\u91d1.pdf" in out and f"[PASS  ] {BENIGN}" in out
+
+
+def test_a_crash_while_showing_a_verdict_does_not_change_it(monkeypatch, capsys):
+    import twoface.__main__ as cli
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("could not format")
+
+    monkeypatch.setattr(cli, "_fmt", crash)
+    assert main([POISONED, BENIGN]) == 2  # the BLOCK was counted before anything was printed
+    assert main([BENIGN]) == 3
+    assert "unexpected RuntimeError: could not format" in capsys.readouterr().err
+
+
+def test_an_error_nobody_expected_is_exit_three_not_pythons_one(monkeypatch, capsys):
+    import twoface.__main__ as cli
+
+    def crash():
+        raise RuntimeError("before any file")
+
+    monkeypatch.setattr(cli, "main", crash)
+    assert cli.run() == 3
+    assert "unexpected RuntimeError: before any file" in capsys.readouterr().err
+
+
+def test_a_reader_that_has_gone_away_does_not_change_the_exit_code():
+    """`python -m twoface ... | head -1`: Python ended with 120 or 1 (REVIEW) for a poisoned file."""
+    env = {k: v for k, v in os.environ.items() if k != "TWOFACE_LAYERS"}
+    with subprocess.Popen([sys.executable, "-m", "twoface", "--no-vision", POISONED, BENIGN], cwd=ROOT, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        p.stdout.close()
+        err = p.stderr.read().decode()
+        assert p.wait(timeout=120) == 2, err
+    assert "BrokenPipeError" not in err
+
+
+def test_with_no_stderr_json_is_still_only_json(tmp_path, monkeypatch, capsys):
+    """print(file=None) writes to stdout, where the error line would break the JSON."""
+    bad = tmp_path / "notes.pdf"
+    bad.write_text("hello")
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main(["--json", str(bad), POISONED]) == 2
+    assert [entry["verdict"] for entry in json.loads(capsys.readouterr().out)] == [None, "BLOCK"]
+
+
+def test_with_stderr_closed_the_file_is_still_checked():
+    """`2>&-`: MuPDF's messages had nowhere to go, and the run ended with exit code 1."""
+    env = {k: v for k, v in os.environ.items() if k != "TWOFACE_LAYERS"}
+    done = subprocess.run(["sh", "-c", 'exec "$0" -m twoface --no-vision --json "$1" 2>&-', sys.executable, POISONED],
+                          cwd=ROOT, env=env, stdout=subprocess.PIPE, timeout=120)
+    assert done.returncode == 2 and json.loads(done.stdout)["verdict"] == "BLOCK"
