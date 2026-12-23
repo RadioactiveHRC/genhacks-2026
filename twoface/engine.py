@@ -178,6 +178,7 @@ def verify_pdf(
             vr = (r * page.derotation_matrix).normalize() if page.rotation else r
             visible: Box = (vr.x0, vr.y0, vr.x1, vr.y1)
             t = time.perf_counter()
+            reading.start()
             tokens = build_tokens(page)
             if not reading.complete(page):
                 unread.append(page.number)

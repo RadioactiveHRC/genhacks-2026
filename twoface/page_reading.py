@@ -8,7 +8,8 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 
 * its page object cannot be loaded;
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
-* one of its content streams (Form XObjects included) does not decode cleanly to its end.
+* one of its content streams (Form XObjects included) does not decode cleanly to its end;
+* MuPDF says it gave up on the rest of a content stream.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from .render import is_mupdf_error
 # thousandfold, and a form that nothing draws is decoded here and nowhere else.
 MAX_DECODED_BYTES = 256 * 1024 * 1024
 
+# MuPDF has no other sign of giving up than its own warning.
+_GAVE_UP = "ignoring rest of page"
 # A wrong /Length is common in honest files and loses nothing: MuPDF reads on to "endstream".
 # A stream that really is cut short also fails in its decoder, which warns separately.
 _WRONG_LENGTH = "PDF stream Length incorrect"
@@ -40,8 +43,14 @@ class PageReading:
         self._decoded: dict[int, bool] = {}
         self._left = MAX_DECODED_BYTES
 
+    def start(self) -> None:
+        """Call before a page's text is read: forget the warnings of everything before it."""
+        pymupdf.TOOLS.mupdf_warnings()
+
     def complete(self, page: "pymupdf.Page") -> bool:
-        """False: some of the page was not read."""
+        """Call after the page's text has been read. False: some of the page was not read."""
+        if _GAVE_UP in pymupdf.TOOLS.mupdf_warnings():
+            return False
         try:
             obj = mupdf.pdf_lookup_page_obj(self._pdf, page.number)
             return bool(mupdf.pdf_is_dict(obj)) and self._contents(obj) and self._xobjects(obj)

@@ -153,6 +153,16 @@ def test_a_form_inside_a_form_is_read_too():
     assert_not_passed(with_form(outer, stream(packed[:20], FORM + FONTS + b"/Filter/FlateDecode")))
 
 
+def test_a_page_mupdf_gives_up_on():
+    """After 100 syntax errors MuPDF ignores the rest of the stream, which decodes perfectly."""
+    data = pdfs.raw_pdf(b"zz " * 300 + pdfs.RAW_TEXT)
+    assert "$5.00" in extract_text(data)[0]
+    report = assert_not_passed(data)
+    assert report.fields == []
+    fewer = verify_pdf(pdfs.raw_pdf(b"zz " * 50 + pdfs.RAW_TEXT))  # read to the end, and PASS
+    assert (fewer.verdict, len(fewer.fields)) == (Verdict.PASS, 1)
+
+
 @pytest.mark.parametrize("data", [
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 10>>"),
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 99>>"),
