@@ -53,8 +53,8 @@ def safe_text(report: Report) -> str:
 
     A field whose value the page did not confirm keeps its line and says so. Dropping the
     line would hide from the agent that the document claims a value there at all.
-    Only the values are checked. A label is the text layer's own wording and is not compared
-    with the page.
+    A label is the text layer's own wording. It is compared with the page only for a key field
+    whose label Layer 1 found hidden or changed (label_check.py).
     """
     return "\n".join(f"{f.label or f.name}: {report.safe_values.get(f.name, NO_VISIBLE_VALUE)}"
                      for f in report.fields)

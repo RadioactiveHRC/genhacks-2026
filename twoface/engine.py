@@ -24,14 +24,17 @@ from typing import Callable, Optional, Union
 import pymupdf
 
 from . import layer3_vision
+from .crops import is_own_label
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
+from .label_check import check_label
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
-                                  reread, require_tesseract)
+                                  reread, require_tesseract, unclear)
+from .override_text import check_overrides
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
-from .schema import FieldResult, Finding, PageInfo, Report
+from .schema import FieldResult, Finding, PageInfo, Report, Verdict
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
 
@@ -205,6 +208,8 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         pages: list[PageInfo] = []
         fields: list[FieldResult] = []
         findings: list[Finding] = []
+        override_numbers: list[str] = []  # only in /ActualText, and not seen on the page
+        borrowed: list[str] = []  # off the page, and only another label's printed number is like it
         ocr_errors = 0  # fields where Tesseract was missing or crashed
         for page in doc:  # lazily loads one page at a time
             r = page.rect
@@ -223,6 +228,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             timings["layer1"] += (time.perf_counter() - t) * 1000
 
             page_fields: list[FieldResult] = []
+            labels_read: dict[tuple[Box, ...], str] = {}  # what OCR read where a label is, by its words' places
             for i, cand in enumerate(cands):
                 ocr = None
                 if run_ocr:
@@ -231,14 +237,25 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                         ocr = not_checked()  # no crop is even drawn for it
                     else:
                         ocr = read_candidate(page, cand, budget)
+                        if ocr.source == "label" and not _disagrees(cand, ocr) and not is_own_label(cand, tokens):
+                            ocr = unclear()  # the number is another label's
+                            borrowed.append(cand.token.agent_text)
                         if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
                             ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
                     unchecked += ocr.skipped
                     ocr_errors += ocr.error
                     timings["layer2"] += (time.perf_counter() - t) * 1000
                 over_image = _over_image(cand.token.bbox, images)
-                page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
-                                                   ocr, vision, over_image=over_image))
+                result = reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
+                                         ocr, vision, over_image=over_image)
+                if run_ocr:
+                    t = time.perf_counter()
+                    result = check_label(page, cand, result, tokens, page_findings, budget, labels_read)
+                    timings["layer2"] += (time.perf_counter() - t) * 1000
+                page_fields.append(result)
+            t = time.perf_counter()
+            override_numbers += check_overrides(page, page_fields, run_ocr)
+            timings["layer1"] += (time.perf_counter() - t) * 1000
             # Report boxes in the displayed page's coordinates, so a UI overlay lines up.
             if page.rotation:
                 for f in page_fields:
@@ -252,6 +269,17 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
         verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
+        # Whatever words stand before these numbers: the file wrote those too, so a label that sounds
+        # unimportant is no reason to let one through.
+        if borrowed and verdict == Verdict.PASS:
+            verdict, risk = Verdict.REVIEW, max(risk, 60)
+            summary = (f"REVIEW: the text an agent reads holds {borrowed[0]} outside the visible page. "
+                       "The page shows that number only next to another label.")
+        if override_numbers and verdict == Verdict.PASS:
+            verdict, risk = Verdict.REVIEW, max(risk, 60)
+            summary = (f"REVIEW: the text an agent reads holds {override_numbers[0]}"
+                       f"{f' and {len(override_numbers) - 1} more' if len(override_numbers) > 1 else ''}, "
+                       "put there by /ActualText. The characters drawn on the page do not say it.")
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",
