@@ -26,7 +26,7 @@ from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import OcrBudget, not_checked, read_candidate, reread, require_tesseract
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
-from .schema import FieldResult, Finding, PageInfo, Report, Verdict
+from .schema import FieldResult, Finding, PageInfo, Report
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
 
@@ -210,20 +210,7 @@ def verify_pdf(
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields])):
             f.name = n
-        verdict, risk, summary, safe = decide(fields, findings, unchecked)
-        if verdict == Verdict.PASS and ocr_errors:
-            # verdict.py lets an unread "minor" field through, because one unreadable line item
-            # is normal. A broken Tesseract is different: the check did not run, so the document
-            # must not come out as PASS however its fields are labelled.
-            verdict, risk = Verdict.REVIEW, max(risk, 50)
-            summary = (f"REVIEW: OCR failed on {ocr_errors} field{'s' if ocr_errors != 1 else ''}, "
-                       f"so the text was not compared with the page.")
-        elif verdict == Verdict.PASS and fields and not run_ocr:
-            # TWOFACE_LAYERS switched OCR off (the benchmark's ablation). Don't claim a match
-            # with what a human sees when nothing looked at the pixels.
-            summary = (f"PASS (Layer 1 only): no hiding trick found on {len(fields)} financial "
-                       f"field{'s' if len(fields) != 1 else ''}. OCR is off, so the text was not "
-                       f"compared with the page.")
+        verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",

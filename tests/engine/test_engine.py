@@ -97,6 +97,14 @@ def test_field_names_stay_unique_when_a_real_name_looks_made_up():
         assert len(set(out)) == len(names), (names, out)
 
 
+def test_a_made_up_name_never_takes_the_name_a_field_really_has():
+    """The second "Total" must not be called total_2 when a "Total 2" comes later: that
+    field would lose its own name, and safe_values would show one value under the other's."""
+    assert dedupe_names(["total", "total", "total_2"]) == ["total", "total_3", "total_2"]
+    assert dedupe_names(["total_2", "total", "total"]) == ["total_2", "total", "total_3"]
+    assert dedupe_names(["a", "a_2", "a", "a_2", "a_2_2"]) == ["a", "a_2", "a_3", "a_2_3", "a_2_2"]
+
+
 def test_ocr_failure_holds_a_key_field_for_review_and_offers_no_values(monkeypatch):
     """If Tesseract is missing or crashes, nothing on the page was read. A document with a
     key field (here "Total Due") is held for REVIEW, and safe_values is empty: the text
@@ -141,7 +149,7 @@ def test_ocr_failure_never_passes_even_with_only_minor_fields(monkeypatch):
     monkeypatch.setattr(layer2_numeric_ocr, "_tesseract", crashed)
     r = verify_pdf(pdf)
     assert r.verdict == Verdict.REVIEW and r.risk >= 50
-    assert "OCR failed on 3 fields" in r.summary
+    assert r.summary == "REVIEW: OCR failed on 3 of 3 financial fields, so the page could not confirm them."
     assert r.safe_values == {}
 
 
