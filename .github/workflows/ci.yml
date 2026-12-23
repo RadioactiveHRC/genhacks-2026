@@ -115,12 +115,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Did engine, attack or eval code change?
+      - name: Did engine, attack or eval code change, or the list of real PDFs?
         id: changed
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           base="${{ github.event.pull_request.base.sha || github.event.before }}"
-          if git diff --name-only "$base" HEAD | grep -qE '^(twoface|attacks|eval|agents)/|^(requirements\.txt|constraints\.txt|Dockerfile)$'; then
+          if git diff --name-only "$base" HEAD | grep -qE '^(twoface|attacks|eval|agents|data)/|^(requirements\.txt|constraints\.txt|Dockerfile)$'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"; echo "No engine changes, so the benchmark is skipped." >> "$GITHUB_STEP_SUMMARY"
