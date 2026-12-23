@@ -13,7 +13,7 @@ from .layer1_structural import techniques_for
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult
 from .schema import FieldResult, FieldStatus, Finding
 
-MIN_CONF_TECHNIQUE = 60.0   # a trick is present: moderate OCR confidence is enough
+MIN_CONF_TECHNIQUE = 60.0   # a trick is present, or a vision model agrees: moderate OCR confidence is enough
 MIN_CONF_FALLBACK = 85.0    # no trick found: demand a confident read
 NO_HELP = "The vision model did not settle this, so the verdict is the one without it."
 
@@ -143,6 +143,11 @@ def reconcile_field(
             return result(FieldStatus.MATCH, c.token.agent_text, None, "layer3", conf,
                           ["Vision model agrees with the text layer; OCR was likely wrong."])
         if v_norm == ocr_norm:
+            # Two readers of the same crop. If OCR was guessing, a blurry crop can mislead both,
+            # so this is no more certain than OCR's reading: same floor as with a trick found.
+            if ocr.conf < MIN_CONF_TECHNIQUE:
+                return result(FieldStatus.REVIEW, human, None, "layer3", conf,
+                              [seen, "A vision model reads the same value as OCR, but OCR confidence is low."])
             return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "layer3", conf,
                           [seen, "A vision model reads the same value as OCR."])
         # Unreachable, a refusal, or a third value: none of these says the pixels are fine, so

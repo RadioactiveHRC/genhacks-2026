@@ -3,7 +3,11 @@ import pytest
 
 import place_pdfs as make
 from twoface import verify_pdf
+from twoface.fields import Candidate
+from twoface.layer2_numeric_ocr import OcrResult
+from twoface.reconcile import reconcile_field
 from twoface.schema import FieldStatus, Verdict
+from twoface.tokens import Token
 
 
 def of(report, said):
@@ -83,3 +87,17 @@ def test_the_number_of_an_earlier_label_confirms_nothing():
         make.picture(c, "$4,200.00", 300, 652)
     on_page, off_page = of(verify_pdf(make.page(draw, crop=True)), "$9,300.00")
     assert on_page.status == FieldStatus.MATCH and off_page.status == FieldStatus.REVIEW
+
+
+# --- a vision model that agrees with a guess ------------------------------------------
+
+@pytest.mark.parametrize("sure, status", [
+    (3.0, FieldStatus.REVIEW), (31.0, FieldStatus.REVIEW), (59.0, FieldStatus.REVIEW),
+    (60.0, FieldStatus.MISMATCH), (96.0, FieldStatus.MISMATCH)])
+@pytest.mark.parametrize("kind, said, read", [
+    ("amount", "$4,200.00", "$1,200.00"), ("account", "990012348841", "990012348847")])
+def test_a_vision_model_does_not_turn_a_guess_into_a_mismatch(sure, status, kind, said, read):
+    token = Token(0, (300, 100, 360, 114), said, said)
+    field = reconcile_field(Candidate(token, kind, "Total Due", "total_due", False, None), 0, "p0-f0", [],
+                            OcrResult(value=read, conf=sure, ink=True, png=b"x"), vision=lambda png, kind: read)
+    assert field.status == status and field.human_sees == read and field.decided_by == "layer3"
