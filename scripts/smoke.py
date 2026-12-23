@@ -38,6 +38,7 @@ upload must pass afterwards. The last one holds the server for the whole time li
 upload's cost is printed from its X-TwoFace-Sandbox header.
 
 Needs only httpx and pymupdf (both in requirements.txt). Exit code 1 = a required check failed.
+scripts/smoke_stall.py adds the --hostile check that stalled uploads cannot shut others out.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ import httpx
 import pymupdf
 
 import smoke_sandbox
+import smoke_stall
 from smoke_pdfs import MB, make_amounts_pdf, make_noise_pdf, make_pdf, make_scan_pdf, not_compared, preview_of, preview_problem, raw_pdf
 
 # scenario id -> (verdict, field name, human sees, agent reads)
@@ -146,8 +148,7 @@ class Smoke:
     def pdf_download(self, sid: str) -> tuple[bool, str]:
         r = self.http.get(f"/api/scenarios/{sid}/pdf")
         self.poisoned_pdf = r.content
-        ok = (r.status_code == 200 and r.headers.get("content-type", "").startswith("application/pdf")
-              and r.content.startswith(b"%PDF"))
+        ok = r.status_code == 200 and r.headers.get("content-type", "").startswith("application/pdf") and r.content.startswith(b"%PDF")
         return ok, f"{r.status_code} {len(r.content)} bytes"
 
     def expect_status(self, route: str, data: bytes, status: int, name: str = "upload.pdf") -> tuple[bool, str]:
@@ -467,6 +468,7 @@ class Smoke:
             self.check(f"{storm_size} uploads at once, a 5 MB noisy scan: each 200 or 503, health stays prompt",
                        lambda: self.storm(scan, storm_size))
         if hostile:
+            smoke_stall.run(self)  # uploads that stop sending (scripts/smoke_stall.py)
             smoke_sandbox.run(self)
         self.check("GET /api/health still ok at the end", self.health)
         return all(r["ok"] for r in self.results if r["required"])
@@ -478,10 +480,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--burst", action="store_true", help="start with 7 simultaneous requests on a cold server")
     p.add_argument("--hostile", action="store_true",
                    help="also upload giant pages, a giant amount, pages of noise, 12 scans in a row and two storms of uploads (see above)")
-    p.add_argument("--storm-size", type=int, default=40,
-                   help="uploads per storm in --hostile mode (default 40; 0 skips the storms)")
-    p.add_argument("--row-size", type=int, default=12,
-                   help="uploads one after another in --hostile mode (default 12; 0 skips them)")
+    p.add_argument("--storm-size", type=int, default=40, help="uploads per storm in --hostile mode (default 40; 0 skips the storms)")
+    p.add_argument("--row-size", type=int, default=12, help="uploads one after another in --hostile mode (default 12; 0 skips them)")
     p.add_argument("--json", help="also write the results to this file")
     p.add_argument("--timeout", type=float, default=180.0, help="seconds per request (cold starts are slow)")
     args = p.parse_args(argv)
