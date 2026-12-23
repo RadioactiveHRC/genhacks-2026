@@ -115,6 +115,30 @@ def test_a_file_that_cannot_be_read_outranks_pass_and_review(tmp_path, monkeypat
     assert main([BENIGN, missing]) == 3
 
 
+def test_with_ocr_off_no_line_speaks_for_the_page(monkeypatch, capsys):
+    """Layer 1 alone calls the invisible total HIDDEN and every other number a MATCH. "Nothing
+    is visible" and "human sees" are claims about a page that nobody looked at."""
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")
+    assert main(["-v", POISONED]) == 2
+    out = capsys.readouterr().out
+    assert "BLOCK (Layer 1 only)" in out and out.count("not compared with the page (OCR is off)") == len(out.splitlines()) - 1
+    assert "nothing is visible" not in out and "human sees" not in out
+
+
+def test_an_unsure_reading_is_not_printed_as_what_a_human_sees(monkeypatch, capsys):
+    """A REVIEW field can carry what OCR read without confidence. That is evidence for a person,
+    and it can be far from what is printed."""
+    import pytesseract
+
+    def unsure(img, **kwargs):
+        return {"text": ["$77.77"], "conf": ["2"]}
+
+    monkeypatch.setattr(pytesseract, "image_to_data", unsure)
+    assert main([BENIGN]) == 1
+    out = capsys.readouterr().out
+    assert "unsure OCR reading '$77.77'" in out and "human sees" not in out
+
+
 def test_an_unread_field_is_not_called_invisible(capsys, monkeypatch):
     """A field OCR could not read is REVIEW, not "nothing visible": only HIDDEN says that."""
     from twoface import layer2_numeric_ocr
@@ -293,18 +317,23 @@ def test_ocr_with_no_tesseract_is_exit_three_not_a_review(monkeypatch, capsys):
 # --- the OCR limit: numbers nobody looked at are not "unreadable"
 
 
-def test_numbers_past_the_ocr_limit_are_counted_not_called_unreadable(tmp_path, monkeypatch, capsys):
+def amounts_pdf(folder: Path, rows: int) -> Path:
     import pymupdf
-
-    from twoface import layer2_numeric_ocr
 
     doc = pymupdf.open()
     page = doc.new_page()
-    for i in range(6):
+    for i in range(rows):
         page.insert_text((72, 80 + i * 24), f"Line {i + 1}", fontsize=11)
         page.insert_text((300, 80 + i * 24), f"${1001 + i:,}.00", fontsize=11)
-    pdf = tmp_path / "six-amounts.pdf"
+    pdf = folder / f"{rows}-amounts.pdf"
     pdf.write_bytes(doc.tobytes())
+    return pdf
+
+
+def test_numbers_past_the_ocr_limit_are_counted_not_called_unreadable(tmp_path, monkeypatch, capsys):
+    from twoface import layer2_numeric_ocr
+
+    pdf = amounts_pdf(tmp_path, 6)
     monkeypatch.setattr(layer2_numeric_ocr, "MAX_OCR_RUNS", 2)
 
     assert main([str(pdf)]) == 1  # REVIEW: a document is never PASS because it costs too much to check
@@ -317,6 +346,9 @@ def test_numbers_past_the_ocr_limit_are_counted_not_called_unreadable(tmp_path, 
     out = capsys.readouterr().out
     # The verdict line says how many; then each of the four has its own line.
     assert out.count(", not compared with the page") == 4 and "more numbers" not in out
+
+    assert main([str(amounts_pdf(tmp_path, 3))]) == 1  # one number past the limit: the singular
+    assert "    REVIEW   1 more number was not compared with the page" in capsys.readouterr().out
 
 
 def test_a_skipped_number_that_layer_1_flagged_keeps_its_own_line(tmp_path, monkeypatch, capsys):

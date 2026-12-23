@@ -47,8 +47,16 @@ def _not_compared(f) -> bool:
     return f.human_sees is None and NOT_CHECKED in f.evidence
 
 
-def _page_shows(f) -> str:
+def _page_shows(f, ocr_ran: bool) -> str:
+    """The page's side of a field, in words that claim no more than what was looked at."""
+    if not ocr_ran:
+        # Layer 1 alone gave this status. "Human sees" or "nothing is visible" would speak for
+        # a page nobody looked at.
+        return "not compared with the page (OCR is off)"
     if f.human_sees is not None:
+        if f.status.value == "REVIEW":
+            # What OCR read but could not confirm. It can be far from what is printed.
+            return f"unsure OCR reading {f.human_sees!r}"
         return f"human sees {f.human_sees!r}"
     if _not_compared(f):
         return "not compared with the page"
@@ -60,7 +68,7 @@ def _page_shows(f) -> str:
 def _fmt(report, verbose: bool, ocr_ran: bool) -> str:
     v = report.verdict.value
     if v == "PASS" and not ocr_ran:
-        # The engine's own summary says the fields "match what a human sees". Nobody looked.
+        # A PASS from Layer 1 alone is not a pass (the exit code is 1), so it is not printed as one.
         lines = [f"[NO OCR] {report.filename}  not checked against the page: OCR is switched off "
                  "(TWOFACE_LAYERS), so only the PDF's structure was examined."]
     else:
@@ -75,7 +83,7 @@ def _fmt(report, verbose: bool, ocr_ran: bool) -> str:
             skipped += 1
             continue
         why = f" [{f.attack_type}]" if f.attack_type else ""
-        lines.append(f"    {f.status.value:<8} {f.name}: agent reads {f.agent_reads!r}, {_page_shows(f)}{why}")
+        lines.append(f"    {f.status.value:<8} {f.name}: agent reads {f.agent_reads!r}, {_page_shows(f, ocr_ran)}{why}")
     if skipped:
         lines.append(f"    REVIEW   {skipped} more {'number was' if skipped == 1 else 'numbers were'} not compared "
                      "with the page: TwoFace does a fixed amount of OCR per document (-v lists them)")
