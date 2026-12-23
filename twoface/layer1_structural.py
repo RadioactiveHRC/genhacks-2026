@@ -22,6 +22,8 @@ PRIORITY = [
     "invisible_text", "transparent_text", "low_contrast_text", "tiny_text", "offpage_text",
     "clipped_text", "hidden_layer", "covered_text", "actualtext_override", "glyph_remap", "homoglyph",
 ]
+# The ones that keep text off the page altogether.
+HIDING = frozenset(PRIORITY[:8])
 
 
 def _rgb(color) -> tuple[float, float, float]:
@@ -228,12 +230,20 @@ def has_homoglyph(text: str) -> bool:
 
 
 def techniques_for(findings: list[Finding], bbox: Box) -> list[Finding]:
-    """Findings overlapping >= 50% of `bbox` (a token), most damning first."""
+    """Findings that cover >= 50% of `bbox` (a token), most damning first.
+
+    A hidden number can be written one character at a time, each in another font. Every
+    character is then a finding of its own and none covers half of the number, so pieces that
+    lie inside the token are added up."""
     a = area(bbox)
-    hits = []
+    hits, pieces = [], []
     for f in findings:
         inter = intersect_area(bbox, f.bbox)
         if (a > 0 and inter >= 0.5 * a) or (a == 0 and f.bbox[0] <= bbox[0] <= f.bbox[2]):
             hits.append(f)
+        elif f.attack_type in HIDING and inter >= 0.8 * area(f.bbox) > 0:
+            pieces.append(f)
+    if pieces and sum(intersect_area(bbox, box) for box in {f.bbox for f in pieces}) >= 0.5 * a:
+        hits += {f.attack_type: f for f in reversed(pieces)}.values()  # the first piece of each kind
     hits.sort(key=lambda f: PRIORITY.index(f.attack_type) if f.attack_type in PRIORITY else 99)
     return hits
