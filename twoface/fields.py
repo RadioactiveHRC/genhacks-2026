@@ -89,7 +89,8 @@ def normalize(kind: str, text: str, masked: bool = False) -> str:
     if kind == "amount":
         return _normalize_amount(s)
     if kind == "date":
-        return re.sub(r"[/\-.]", "", s)
+        # One separator for all, and it stays: without it 12/1/2026 and 1/21/2026 are both "1212026".
+        return re.sub(r"[-.]", "/", s)
     # account / routing / number: strip only separators and mask characters
     s = re.sub(r"[-.*xX•]", "", s) if masked else re.sub(r"[-.]", "", s)
     if masked:
