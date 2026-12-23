@@ -9,6 +9,7 @@ from twoface import engine, verify_pdf
 from twoface import layer3_vision as v
 from twoface.__main__ import main
 from twoface.errors import SettingError
+from twoface.reconcile import NO_HELP
 
 
 class FakeResp:
@@ -148,3 +149,39 @@ def test_a_provider_with_no_key_is_off_and_the_command_line_says_so(monkeypatch,
     assert main(["--no-vision", str(clean)]) == 0 and capsys.readouterr().err == ""
     monkeypatch.setenv("TWOFACE_LAYERS", "1,2")
     assert engine.vision_warning() is None  # layer 3 was not asked for
+
+
+# --- layer 3 may not soften a verdict
+
+
+def _answers(text):
+    return lambda url, **kwargs: FakeResp({"choices": [{"message": {"content": text}}]})
+
+
+def _unreachable(url, **kwargs):
+    raise httpx.ConnectError("no route to host")
+
+
+def _too_slow(url, **kwargs):
+    raise httpx.ReadTimeout("20 s went by")
+
+
+@pytest.mark.parametrize("post", [
+    _unreachable, _too_slow,
+    lambda url, **kwargs: FakeResp({"error": "quota"}),  # an answer of the wrong shape
+    _answers(""), _answers("I cannot read this image."),
+    _answers("$7,777.00"),  # a third value sides with nobody
+], ids=["unreachable", "timeout", "bad payload", "empty", "refusal", "third value"])
+def test_a_vision_model_that_does_not_help_leaves_the_block(monkeypatch, tmp_path, post):
+    """The remapped font is caught by OCR alone. With layer 3 on and its provider down, the
+    same file used to come back REVIEW."""
+    remap = pdfs.build_remap(tmp_path)
+    without = verify_pdf(remap)
+    setup(monkeypatch, tmp_path / "cache", "openai", {})
+    monkeypatch.setattr(httpx, "post", post)
+    with_it = verify_pdf(remap)
+    assert with_it.layers_used == ["layer1", "layer2", "layer3"]
+    assert (with_it.verdict, with_it.risk, with_it.safe_values) == (without.verdict, without.risk, without.safe_values)
+    assert with_it.verdict.value == "BLOCK"
+    f = next(f for f in with_it.fields if f.status.value == "MISMATCH")
+    assert f.decided_by == "fallback" and f.evidence[-1] == NO_HELP
