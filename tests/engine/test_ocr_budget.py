@@ -169,6 +169,17 @@ def test_a_second_look_that_was_cut_short_is_not_an_accusation(monkeypatch):
     assert report.verdict == Verdict.REVIEW
 
 
+def test_every_fallback_run_on_one_crop_is_paid_for(monkeypatch):
+    """A crop with ink in which Tesseract reads nothing is tried in three page-segmentation
+    modes. That is three runs, not one: with a budget of two, the third is not started."""
+    calls = always_reads(monkeypatch, "")
+    monkeypatch.setattr(layer2, "MAX_OCR_RUNS", 2)
+    report = verify_pdf(rows(1))
+    assert [c["config"].split()[1] for c in calls] == ["7", "8"]  # mode 13 was refused, and nothing ran after it
+    assert report.fields[0].status == FieldStatus.REVIEW and report.fields[0].evidence == [NOT_CHECKED]
+    assert report.verdict == Verdict.REVIEW
+
+
 def test_pixels_are_budgeted_too(monkeypatch):
     """Two amounts in giant type: each crop is as big as a crop may be. Few runs, many pixels."""
     doc = pymupdf.open()

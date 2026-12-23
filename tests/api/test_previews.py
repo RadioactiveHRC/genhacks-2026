@@ -8,7 +8,19 @@ from fastapi.testclient import TestClient
 
 from tests.engine.pdfs import build_noise_pages, build_page_of_size, build_picture_pages
 from twoface import api
-from twoface.render import MAX_PAGE_PIXELS, MAX_SIDE_PIXELS
+from twoface.render import MAX_CROP_PIXELS, MAX_PAGE_PIXELS, MAX_SIDE_PIXELS
+
+
+def test_the_limits_are_the_ones_the_docs_give():
+    """docs/API.md ("Page previews") gives these numbers to whoever builds on the API. The
+    other tests read them from the code, so they would follow a changed number without a
+    word. A change here is a change to the contract: change docs/API.md in the same commit."""
+    assert api.RENDER_DPI == 110                      # "A normal page is a PNG at 110 DPI"
+    assert MAX_PAGE_PIXELS == 2_500_000               # "more than 2.5 megapixels at 110 DPI"
+    assert api.MAX_PREVIEW_BYTES == 1024 * 1024       # "A picture is at most 1 MB"
+    assert api.MAX_PAGES * api.MAX_PREVIEW_BYTES == 5 * 1024 * 1024  # "add up to at most 5 MB"
+    # Not in the docs, but each one decides what an upload can cost or how a scan looks:
+    assert (MAX_CROP_PIXELS, MAX_SIDE_PIXELS, api.PREVIEW_JPEG_QUALITY) == (4_000_000, 30_000, 80)
 
 
 @pytest.fixture()

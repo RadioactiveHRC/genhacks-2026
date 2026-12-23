@@ -100,6 +100,22 @@ def preview_of(page: dict[str, Any]) -> tuple[str, int, int, int]:
     return head.removeprefix("data:image/").removesuffix(";base64"), len(data), pix.width, pix.height
 
 
+def preview_problem(page: dict[str, Any]) -> str:
+    """What is wrong with a page's preview, or "". The data URL must name the kind of picture
+    its bytes are, and `dpi` must be the scale the picture was drawn at (a web app places its
+    overlay by it)."""
+    kind, _, width, height = preview_of(page)
+    data = base64.b64decode(page["image"].split(",", 1)[1])
+    real = "png" if data.startswith(b"\x89PNG") else "jpeg" if data.startswith(b"\xff\xd8") else "neither png nor jpeg"
+    if kind != real:
+        return f"the data URL says {kind}, the bytes are {real}"
+    want = (page["width"] * page["dpi"] / 72, page["height"] * page["dpi"] / 72)
+    # 2 pixels for rounding to whole pixels, 0.1% for the rounding of `dpi` itself (a long strip).
+    if any(abs(got - w) > max(2, 0.001 * w) for got, w in zip((width, height), want)):
+        return f"{width}x{height} px is not {page['width']}x{page['height']} pt at {page['dpi']} DPI"
+    return ""
+
+
 def raw_pdf(objects: list[bytes]) -> bytes:
     """A PDF written out by hand from its numbered objects (the first is the catalog)."""
     out, at = b"%PDF-1.7\n", []

@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 import httpx
 import pymupdf
 
-from smoke_pdfs import MB, make_noise_pdf, make_pdf, make_scan_pdf, make_tiny_amounts_pdf, preview_of, raw_pdf
+from smoke_pdfs import MB, make_noise_pdf, make_pdf, make_scan_pdf, make_tiny_amounts_pdf, preview_of, preview_problem, raw_pdf
 
 # scenario id -> (verdict, field name, human sees, agent reads)
 EXPECTED = {
@@ -68,6 +68,7 @@ AGENT_EXPECTED = {
 }
 PREVIEW_PIXELS = 2_500_000  # twoface.render.MAX_PAGE_PIXELS
 PREVIEW_BYTES = MB          # twoface.api.MAX_PREVIEW_BYTES: one page's picture, before base64
+PREVIEW_SIDE = 30_000       # twoface.render.MAX_SIDE_PIXELS
 
 
 class Smoke:
@@ -160,18 +161,22 @@ class Smoke:
         body = r.json()
         return r.status_code == 200 and isinstance(body, dict) and "headline" in body, f"{r.status_code} keys {sorted(body)[:6]}"
 
-    def hostile_page(self, side_pt: float = 7200) -> tuple[bool, str]:
+    def hostile_page(self, side_pt: float = 7200, height_pt: float = 0) -> tuple[bool, str]:
         """A 100 x 100 inch page: its 110 DPI preview alone would need 363 MB. A page
-        1,000,000 points square is worse: at 1 DPI, the lowest whole DPI, it is still 552 MB."""
+        1,000,000 points square is worse: at 1 DPI, the lowest whole DPI, it is still 552 MB.
+        A strip (very long, a few points high) has few pixels but one enormous side."""
         doc = pymupdf.open()
-        doc.new_page(width=side_pt, height=side_pt).insert_text((72, 72), "Total due: $4,200.00", fontsize=12)
+        at, size = ((2, 8), 6) if height_pt else ((72, 72), 12)
+        doc.new_page(width=side_pt, height=height_pt or side_pt).insert_text(at, "Total due: $4,200.00", fontsize=size)
         r = self.upload("/api/verify", doc.tobytes(), "huge-page.pdf")
         doc.close()
         if r.status_code != 200:
             return False, f"{r.status_code} {r.text[:100]}"
         page = r.json()["pages"][0]
         kind, _, width, height = preview_of(page)
-        return width * height <= PREVIEW_PIXELS, f"200, {kind} preview {width}x{height} px at {page['dpi']} DPI"
+        problem = preview_problem(page)
+        ok = width * height <= PREVIEW_PIXELS and max(width, height) <= PREVIEW_SIDE and not problem
+        return ok, f"200, {kind} preview {width}x{height} px at {page['dpi']} DPI" + (f"; {problem}" if problem else "")
 
     def hostile_noise(self) -> tuple[bool, str]:
         """Five large pages of noise: each preview must fit the limit, so the answer stays small."""
@@ -182,11 +187,12 @@ class Smoke:
         if r.status_code != 200:
             return False, f"{r.status_code} {r.text[:100]}"
         previews = [preview_of(page) for page in r.json()["pages"]]
+        problems = [p for p in map(preview_problem, r.json()["pages"]) if p]
         largest = max(size for _, size, _, _ in previews)
         kinds = ", ".join(sorted({kind for kind, _, _, _ in previews}))
-        ok = len(previews) == 5 and largest <= PREVIEW_BYTES and len(r.content) <= 8 * MB
+        ok = len(previews) == 5 and largest <= PREVIEW_BYTES and len(r.content) <= 8 * MB and not problems
         return ok, (f"200 in {took:.1f}s for a {len(data) / MB:.1f} MB PDF: 5 previews ({kinds}), largest {largest / MB:.2f} MB, "
-                    f"answer {len(r.content) / MB:.1f} MB")
+                    f"answer {len(r.content) / MB:.1f} MB" + "".join(f"; {p}" for p in problems[:2]))
 
     def hostile_type(self) -> tuple[bool, str]:
         """One 600 pt amount: Layer 2's OCR crop used to be 80-226 megapixels."""
@@ -428,6 +434,8 @@ class Smoke:
             self.check("POST /api/verify with a page 1,000,000 points square -> 200, smaller preview",
                        lambda: self.hostile_page(1_000_000))
             self.check("POST /api/verify with a 600 pt amount -> 200", self.hostile_type)
+            self.check("POST /api/verify with a strip 4,000,000 x 10 points -> 200, no side over 30,000 px",
+                       lambda: self.hostile_page(4_000_000, 10))
             self.check("POST /api/verify with five large pages of noise -> 200, a small answer", self.hostile_noise)
             self.check("POST /api/agent, a label and 700 spaces -> an answer within 5 s", self.hostile_spaces)
             self.check("POST /api/verify with 200 amounts in 0.6 pt type -> stopped after a fixed amount of OCR, not PASS", self.hostile_numbers)
