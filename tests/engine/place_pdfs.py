@@ -116,20 +116,25 @@ def hidden_label(printed="Credit limit:", said="Total Due:", how="invisible", si
     return page(draw)
 
 
-def override(said: str, over: str = "Total Due:", number: str = "$4,200.00") -> bytes:
-    """/ActualText `said` on the printed words `over`."""
+def override(said: str, over: str = "Total Due:", number: str = "$4,200.00", also: tuple = (), limit: str = "") -> bytes:
+    """/ActualText `said` on the printed words `over`. `limit`: a printed "Credit limit:" row with
+    this number. `also`: more pairs (said, over)."""
     def draw(c):
         text(c, "Subtotal:", 72, H - 80, "visible")
         text(c, "$3,888.89", 300, H - 80, "visible")
         text(c, over, 72, H - 100, "visible")
         text(c, number, 300, H - 100, "visible")
-    shown = f"({over}) Tj".encode()
+        if limit:
+            text(c, "Credit limit:", 72, H - 140, "visible")
+            text(c, limit, 300, H - 140, "visible")
     out = io.BytesIO()
     with pikepdf.open(io.BytesIO(page(draw))) as pdf:
         content = pdf.pages[0].Contents.read_bytes()
-        assert shown in content
-        said_hex = ("\ufeff" + said).encode("utf-16-be").hex().upper()
-        pdf.pages[0].Contents = pdf.make_stream(
-            content.replace(shown, f"/Span <</ActualText <{said_hex}>>> BDC ".encode() + shown + b" EMC", 1))
+        for new, old in ((said, over), *also):
+            shown = f"({old}) Tj".encode()
+            assert shown in content
+            said_hex = ("\ufeff" + new).encode("utf-16-be").hex().upper()
+            content = content.replace(shown, f"/Span <</ActualText <{said_hex}>>> BDC ".encode() + shown + b" EMC", 1)
+        pdf.pages[0].Contents = pdf.make_stream(content)
         pdf.save(out)
     return out.getvalue()
