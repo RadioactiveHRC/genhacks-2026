@@ -31,6 +31,7 @@ export default function App() {
   const [dir, setDir] = useState(0); // which way the next page comes in
   const [refused, setRefused] = useState(0); // files turned away before any upload
   const results = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLElement>(null);
   const requestId = useRef(0); // ignore answers from a scenario the user already left
 
   useEffect(() => {
@@ -41,6 +42,9 @@ export default function App() {
   // The hero and the tiles can fill the screen, so bring each new answer to the visitor. In an effect,
   // because the page is only tall enough to scroll there once the result area has been drawn.
   useEffect(() => { if (source || refused) results.current?.scrollIntoView(); }, [source, refused]);
+
+  // "See the benchmark" goes away with its page. Keep a keyboard user on the new page, not at the top of the document.
+  useEffect(() => { if (tab !== "demo" && document.activeElement === document.body) main.current?.focus({ preventScroll: true }); }, [tab]);
 
   const load = useCallback(async (s: Source) => {
     const id = ++requestId.current;
@@ -61,25 +65,31 @@ export default function App() {
 
   const onFile = (file: File | undefined) => {
     if (!file) return;
-    if (file.size > MAX_BYTES) { setError("That file is larger than 5 MB. Please pick a smaller PDF."); setRefused((n) => n + 1); return; }
+    if (file.size > MAX_BYTES) {
+      // Take the last document's result away too: its verdict must not be read as this file's.
+      requestId.current++; setSource(null); setData(null); setLoading(false);
+      setError("That file is larger than 5 MB. Please pick a smaller PDF."); setRefused((n) => n + 1);
+      return;
+    }
     load({ kind: "upload", file });
   };
 
-  const run = async (g: boolean) => {
-    if (!source) return;
+  // `id` is the document the run is for: an answer that arrives after another was picked is dropped.
+  const run = async (g: boolean, id = requestId.current) => {
+    if (!source || id !== requestId.current) return;
     const key = g ? "on" : "off";
     setAgentError(null);
     setAgentLoading((l) => ({ ...l, [key]: true }));
     try {
       const r = await runAgent(source, g, agent);
-      setRuns((old) => ({ ...old, [key]: r }));
+      if (id === requestId.current) setRuns((old) => ({ ...old, [key]: r }));
     } catch (e) {
-      setAgentError(e instanceof ApiError ? e.message : "Agent run failed.");
+      if (id === requestId.current) setAgentError(e instanceof ApiError ? e.message : "Agent run failed.");
     } finally {
       setAgentLoading((l) => ({ ...l, [key]: false }));
     }
   };
-  const runBoth = async () => { await run(false); await run(true); };
+  const runBoth = async () => { const id = requestId.current; await run(false, id); await run(true, id); };
 
   const selectedField = data?.report.fields.find((f) => f.id === selected) ?? null;
   const scenarioId = source?.kind === "scenario" ? source.id : null;
@@ -99,7 +109,7 @@ export default function App() {
         </div>
       </header>
 
-      <main key={tab} className="view" style={{ "--dir": dir } as CSSProperties}>
+      <main key={tab} ref={main} tabIndex={-1} className="view" style={{ "--dir": dir } as CSSProperties}>
         {tab === "demo" && (
           <>
             <Hero animate={!heroSeen} onBenchmark={() => goTo("benchmark")} />
@@ -110,7 +120,7 @@ export default function App() {
               <Dropzone filename={source?.kind === "upload" ? source.file.name : null} onFile={onFile} />
             </section>
 
-            <div ref={results} className={`results ${source ? "active" : ""} ${fresh ? "fresh" : ""}`}>
+            <div ref={results} className={`results ${source || error ? "active" : ""} ${fresh ? "fresh" : ""}`}>
               {error && <ErrorCard message={error} />}
               {loading && <Analyzing />}
               {!data && !loading && !error && <Empty />}
