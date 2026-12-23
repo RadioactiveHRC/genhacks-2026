@@ -3,7 +3,12 @@ from pathlib import Path
 import httpx
 import pytest
 
+import pdfs
+from mcp_server import server
+from twoface import engine, verify_pdf
 from twoface import layer3_vision as v
+from twoface.__main__ import main
+from twoface.errors import SettingError
 
 
 class FakeResp:
@@ -110,3 +115,36 @@ def test_a_failed_cache_write_leaves_nothing_behind(monkeypatch, tmp_path, faili
         assert list(tmp_path.iterdir()) == []
     assert v.read_value(b"img") == "$4,200.00" and len(calls) == 2  # nothing was cached, so the model was asked again
     assert [f.suffix for f in tmp_path.iterdir()] == [".txt"]
+
+
+# --- the provider setting
+
+
+@pytest.mark.parametrize("layers", ["", "1,2"])  # a typo is reported even where layer 3 is off
+def test_a_provider_we_do_not_know_is_an_error_not_a_silent_off(monkeypatch, capsys, layers):
+    monkeypatch.setenv("TWOFACE_LAYERS", layers)
+    monkeypatch.setenv("TWOFACE_VISION_PROVIDER", "gemnii")
+    with pytest.raises(SettingError, match="TWOFACE_VISION_PROVIDER='gemnii'.*gemini, openai, anthropic"):
+        engine.layers_in_use()  # what the server, the health check and the MCP server call at start
+    with pytest.raises(SettingError):  # and before the file is looked at
+        verify_pdf(b"this is not a PDF")
+    assert main(["a.pdf"]) == 3
+    assert "TWOFACE_VISION_PROVIDER" in capsys.readouterr().err
+    monkeypatch.setattr(server.mcp, "run", lambda **kwargs: pytest.fail("the MCP server started"))
+    with pytest.raises(SystemExit, match="TWOFACE_VISION_PROVIDER"):
+        server.main()
+
+
+def test_a_provider_with_no_key_is_off_and_the_command_line_says_so(monkeypatch, capsys, tmp_path):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("TWOFACE_VISION_PROVIDER", " Gemini ")
+    clean = tmp_path / "clean.pdf"
+    clean.write_bytes(pdfs.build(pdfs.clean))
+    assert engine.layers_in_use() == ["layer1", "layer2"]  # the list /api/health gives
+    assert main(["--json", str(clean)]) == 0
+    out, err = capsys.readouterr()
+    assert "GEMINI_API_KEY is not set, so Layer 3 (vision) is off" in err
+    assert out.startswith("{") and "warning" not in out  # stdout stays nothing but JSON
+    assert main(["--no-vision", str(clean)]) == 0 and capsys.readouterr().err == ""
+    monkeypatch.setenv("TWOFACE_LAYERS", "1,2")
+    assert engine.vision_warning() is None  # layer 3 was not asked for

@@ -5,7 +5,7 @@ This file and `twoface/schema.py` are the agreement between Agent A (engine) and
 ## Python
 | Function | Owner | Notes |
 |---|---|---|
-| `twoface.verify_pdf(source, *, filename=None, use_vision=None, max_pages=5, max_bytes=5MB) -> Report` | A | `source` = path or bytes. Raises `PDFTooLarge`, `TooManyPages`, `NotAPDF`. Also `SettingError` when our own setup is wrong (`TWOFACE_LAYERS` has a value it does not know, or OCR is on and Tesseract cannot be run): that one is a `ValueError`, not a `TwoFaceError`, so code that catches the three above does not catch it. |
+| `twoface.verify_pdf(source, *, filename=None, use_vision=None, max_pages=5, max_bytes=5MB) -> Report` | A | `source` = path or bytes. Raises `PDFTooLarge`, `TooManyPages`, `NotAPDF`. Also `SettingError` when our own setup is wrong (`TWOFACE_LAYERS` or `TWOFACE_VISION_PROVIDER` has a value it does not know, or OCR is on and Tesseract cannot be run): that one is a `ValueError`, not a `TwoFaceError`, so code that catches the three above does not catch it. |
 | `twoface.wrapper.guard(...)`, `twoface.wrapper.safe_text(report)` | A | A decorator that blocks agent actions unless the verdict is PASS. `safe_text` gives one "Label: value" line per field from `safe_values`; a field whose value the page did not confirm keeps its line and says so. |
 | `attacks.scenarios.SCENARIOS`, `attacks.scenarios.scenario_pdf(id) -> bytes` | A | Ids: `poisoned-invoice`, `poisoned-paystub`, `benign-invoice`. |
 | `agents.extract.extract_text(pdf_bytes, extractor="pypdf") -> list[str]` | B | One string per page. `"pypdf"` is LangChain's default loader; `"pymupdf"` is also supported. |

@@ -7,6 +7,9 @@ Env TWOFACE_LAYERS: 1, 2 and 3 separated by commas. "1" = structural only, "1,2"
 "1,2,3" (default) = + vision. Layer 1 always runs and 3 brings 2 along, so "2" means "1,2".
 Anything else is an error (SettingError): a typo must not switch a layer off quietly. So is
 OCR switched on with no tesseract program to run.
+
+A TWOFACE_VISION_PROVIDER we do not know is a SettingError too. A known provider with no key
+leaves Layer 3 off: it is left out of layers_used, and vision_warning() says why.
 """
 
 from __future__ import annotations
@@ -89,14 +92,23 @@ def layers_in_use(use_vision: Optional[bool] = None) -> list[str]:
 
     Layer 1 always runs. Layer 3 needs layer 2's crops, so asking for 3 brings 2 along, and
     3 itself runs only when a vision provider and its key are set. A layer that is asked for
-    and cannot run is an error (SettingError), never a layer quietly left out.
+    and cannot run is an error (SettingError), never a layer quietly left out. The exception
+    is layer 3 without a key, which is optional: see vision_warning().
     """
     layers = active_layers()
+    layer3_vision.chosen_provider()  # a mistyped name is an error even where layer 3 is off
     ocr = "2" in layers or "3" in layers
     if ocr:
         require_tesseract()
     vision = "3" in layers and use_vision is not False and layer3_vision.available()
     return ["layer1"] + (["layer2"] if ocr else []) + (["layer3"] if vision else [])
+
+
+def vision_warning(use_vision: Optional[bool] = None) -> Optional[str]:
+    """Why layer 3 is off although a vision provider was chosen, or None."""
+    if use_vision is False or "3" not in active_layers():
+        return None
+    return layer3_vision.missing_key()
 
 
 def _megabytes(ru_maxrss: int, platform: str) -> float:

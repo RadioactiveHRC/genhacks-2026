@@ -167,7 +167,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     import pymupdf  # imported here so --help and usage errors don't load PyMuPDF
 
-    from .engine import layers_in_use, verify_pdf
+    from .engine import layers_in_use, verify_pdf, vision_warning
 
     # MuPDF prints its own "MuPDF error: ..." lines for a damaged PDF, on stdout by default.
     # stdout carries our report, and with --json it must be nothing but JSON.
@@ -179,13 +179,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         layers_in_use()
     except SettingError as e:
-        # A mistyped TWOFACE_LAYERS, or OCR switched on with no Tesseract to run. It is the same
+        # A mistyped setting, or OCR switched on with no Tesseract to run. It is the same
         # for every file, so say it once. Nothing was checked: that is exit code 3, never 0.
         _warn(f"{parser.prog}: error: {e}")
         if args.json:
             failed = [{"filename": path, "verdict": None, "error": str(e)} for path in args.pdfs]
             _say(json.dumps(failed[0] if len(failed) == 1 else failed, indent=2))
         return EXIT_ERROR
+
+    why_no_vision = vision_warning(use_vision=False if args.no_vision else None)
+    if why_no_vision:
+        _warn(f"warning: {why_no_vision}")
 
     codes: set[int] = set()
     results: list[dict] = []  # for --json: one entry per file, in the order given
