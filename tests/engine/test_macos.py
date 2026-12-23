@@ -1,8 +1,10 @@
 """macOS-only checks. CI runs on Linux, so these guard the team's own laptops."""
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,14 +17,53 @@ REPO = Path(__file__).resolve().parents[2]
 MCP_ENV = ("HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER")
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Leptonica only rewrites /tmp paths on Apple platforms")
+mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="Leptonica only rewrites /tmp paths on Apple platforms")
+VERDICT = "import sys; from twoface import verify_pdf; print(verify_pdf(open(sys.argv[1], 'rb').read()).verdict.value)"
+
+
+def verdict_with(env: dict, pdf: Path) -> str:
+    out = subprocess.run([sys.executable, "-c", VERDICT, str(pdf)], cwd=REPO, env=env, capture_output=True, text=True, timeout=180)
+    assert out.returncode == 0, out.stderr[-800:]
+    return out.stdout.strip()
+
+
+@mac_only
 def test_ocr_works_when_tmpdir_is_unset(tmp_path):
     """Leptonica rewrites /tmp/... to the per-user temp folder on macOS, so pytesseract's
     temp image vanished and every crop came back unreadable: REVIEW instead of BLOCK."""
     pdf = tmp_path / "poisoned.pdf"
     pdf.write_bytes(pdfs.build(pdfs.invisible))
-    env = {k: os.environ[k] for k in MCP_ENV if k in os.environ}
-    code = "import sys; from twoface import verify_pdf; print(verify_pdf(open(sys.argv[1], 'rb').read()).verdict.value)"
-    out = subprocess.run([sys.executable, "-c", code, str(pdf)], cwd=REPO, env=env,
-                         capture_output=True, text=True, timeout=180)
-    assert out.stdout.strip() == "BLOCK", out.stderr[-800:]
+    assert verdict_with({k: os.environ[k] for k in MCP_ENV if k in os.environ}, pdf) == "BLOCK"
+
+
+@mac_only
+def test_ocr_works_when_tmpdir_is_a_folder_under_tmp(tmp_path):
+    """The same rewriting hits every path that starts with /tmp/, not only /tmp itself."""
+    pdf = tmp_path / "poisoned.pdf"
+    pdf.write_bytes(pdfs.build(pdfs.invisible))
+    under_tmp = tempfile.mkdtemp(dir="/tmp")
+    try:
+        env = {k: os.environ[k] for k in MCP_ENV if k in os.environ} | {"TMPDIR": under_tmp}
+        assert verdict_with(env, pdf) == "BLOCK"
+    finally:
+        shutil.rmtree(under_tmp, ignore_errors=True)
+
+
+@mac_only
+def test_importing_twoface_does_not_pin_the_temp_folder(tmp_path):
+    """tempfile.gettempdir() remembers its first answer. When that answer needs no fixing,
+    twoface forgets it again, so a program that sets TMPDIR after the import is still obeyed."""
+    code = "import os, sys, tempfile; import twoface; os.environ['TMPDIR'] = sys.argv[1]; print(tempfile.gettempdir())"
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=REPO, env=dict(os.environ),
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip() == str(tmp_path), out.stderr[-800:]
+
+
+@mac_only
+def test_a_temp_folder_the_program_chose_itself_is_kept(tmp_path):
+    """Only an answer that twoface made tempfile remember is forgotten again. A folder the
+    program put into tempfile.tempdir before the import is its own choice and stays."""
+    code = "import sys, tempfile; tempfile.tempdir = sys.argv[1]; import twoface; print(tempfile.tempdir)"
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=REPO, env=dict(os.environ),
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip() == str(tmp_path), out.stderr[-800:]
