@@ -247,4 +247,73 @@ def test_after_two_dashes_every_name_is_a_file(tmp_path, monkeypatch, capsys):
 
 def test_help_alone_exits_zero(capsys):
     assert main(["--help"]) == 0
-    assert "usage:" in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
+    assert "usage:" in out
+    # The exit code is what a pipeline reads, so the help must say what each one means.
+    assert "0 all PASS, 1 a REVIEW, 2 a BLOCK, 3 a file could not be checked" in out
+
+
+# --- settings: the same for every file, so they are checked once, before any file
+
+
+def test_a_mistyped_layers_setting_is_said_once_and_is_exit_three(monkeypatch, capsys):
+    monkeypatch.setenv("TWOFACE_LAYERS", "12")
+    assert main([BENIGN, POISONED]) == 3  # nothing was checked: not 0, and not the 2 a BLOCK would give
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert len(captured.err.splitlines()) == 1 and "TWOFACE_LAYERS='12'" in captured.err
+    assert "unexpected" not in captured.err
+
+
+def test_json_stays_json_when_a_setting_is_wrong(monkeypatch, capsys):
+    monkeypatch.setenv("TWOFACE_LAYERS", "abc")
+    assert main(["--json", BENIGN, POISONED]) == 3
+    data = json.loads(capsys.readouterr().out)
+    assert [(d["filename"], d["verdict"]) for d in data] == [(BENIGN, None), (POISONED, None)]
+    assert all("TWOFACE_LAYERS" in d["error"] for d in data)
+    assert main(["--json", BENIGN]) == 3
+    assert json.loads(capsys.readouterr().out)["verdict"] is None  # one file: one object, as always
+
+
+def test_ocr_with_no_tesseract_is_exit_three_not_a_review(monkeypatch, capsys):
+    import pytesseract
+
+    from twoface import layer2_numeric_ocr
+
+    def missing():
+        raise pytesseract.TesseractNotFoundError()
+
+    monkeypatch.setattr(layer2_numeric_ocr, "_tesseract_answers", False)
+    monkeypatch.setattr(pytesseract, "get_tesseract_version", missing)
+    assert main([BENIGN]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "" and "tesseract program cannot be run" in captured.err
+
+
+# --- the OCR limit: numbers nobody looked at are not "unreadable"
+
+
+def test_numbers_past_the_ocr_limit_are_counted_not_called_unreadable(tmp_path, monkeypatch, capsys):
+    import pymupdf
+
+    from twoface import layer2_numeric_ocr
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for i in range(6):
+        page.insert_text((72, 80 + i * 24), f"Line {i + 1}", fontsize=11)
+        page.insert_text((300, 80 + i * 24), f"${1001 + i:,}.00", fontsize=11)
+    pdf = tmp_path / "six-amounts.pdf"
+    pdf.write_bytes(doc.tobytes())
+    monkeypatch.setattr(layer2_numeric_ocr, "MAX_OCR_RUNS", 2)
+
+    assert main([str(pdf)]) == 1  # REVIEW: a document is never PASS because it costs too much to check
+    out = capsys.readouterr().out
+    assert "4 more numbers were not compared with the page" in out
+    assert "could not be read" not in out and "nothing is visible" not in out
+    assert len(out.splitlines()) == 2  # the verdict line and the count: not one line per number
+
+    assert main(["-v", str(pdf)]) == 1
+    out = capsys.readouterr().out
+    # The verdict line says how many; then each of the four has its own line.
+    assert out.count(", not compared with the page") == 4 and "more numbers" not in out

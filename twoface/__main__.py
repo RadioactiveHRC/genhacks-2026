@@ -8,7 +8,7 @@ Exit code, for a CI or pipeline gate:
     0  every file was checked and is PASS
     1  at least one file is REVIEW
     2  at least one file is BLOCK
-    3  a file could not be checked, or the command line was wrong
+    3  a file could not be checked, or the command line or a setting was wrong
 When files differ, BLOCK wins, then "could not be checked", then REVIEW. A file that
 cannot be read must not hide a confirmed mismatch in another file.
 
@@ -23,7 +23,7 @@ import json
 import sys
 from typing import Optional, Sequence
 
-from .errors import TwoFaceError
+from .errors import SettingError, TwoFaceError
 
 EXIT = {"PASS": 0, "REVIEW": 1, "BLOCK": 2}
 EXIT_ERROR = 3
@@ -40,9 +40,18 @@ class _Parser(argparse.ArgumentParser):
         self.exit(EXIT_ERROR, f"{self.prog}: error: {message}\n")
 
 
+def _not_compared(f) -> bool:
+    """The document had used up its OCR before this number's turn, so nobody looked at it."""
+    from .layer2_numeric_ocr import NOT_CHECKED  # loaded already: a report exists
+
+    return f.human_sees is None and NOT_CHECKED in f.evidence
+
+
 def _page_shows(f) -> str:
     if f.human_sees is not None:
         return f"human sees {f.human_sees!r}"
+    if _not_compared(f):
+        return "not compared with the page"
     # No readable value. HIDDEN means the page shows nothing there; REVIEW means something
     # may be printed but could not be read, which is not the same claim.
     return "nothing is visible on the page" if f.status.value == "HIDDEN" else "the page could not be read here"
@@ -56,11 +65,18 @@ def _fmt(report, verbose: bool, ocr_ran: bool) -> str:
                  "(TWOFACE_LAYERS), so only the PDF's structure was examined."]
     else:
         lines = [f"[{MARK[v]}] {report.filename}  risk {report.risk}/100  {report.summary}"]
+    skipped = 0
     for f in report.fields:
         if f.status.value == "MATCH" and not verbose:
             continue
+        if _not_compared(f) and not verbose:
+            skipped += 1  # there can be hundreds: one line for all of them, below
+            continue
         why = f" [{f.attack_type}]" if f.attack_type else ""
         lines.append(f"    {f.status.value:<8} {f.name}: agent reads {f.agent_reads!r}, {_page_shows(f)}{why}")
+    if skipped:
+        lines.append(f"    REVIEW   {skipped} more {'number was' if skipped == 1 else 'numbers were'} not compared "
+                     "with the page: TwoFace does a fixed amount of OCR per document (-v lists them)")
     return "\n".join(lines)
 
 
@@ -70,7 +86,8 @@ def build_parser() -> argparse.ArgumentParser:
     # and exit 0, which a pipeline reads as "all files passed".
     p = _Parser(prog="python -m twoface", allow_abbrev=False, add_help=False,
                 description="Flag PDFs whose numbers an AI agent reads differ from what humans see.",
-                epilog="Exit code: 0 all PASS, 1 a REVIEW, 2 a BLOCK, 3 a file could not be checked. "
+                epilog="Exit code: 0 all PASS, 1 a REVIEW, 2 a BLOCK, 3 a file could not be checked "
+                       "or a setting is wrong. BLOCK wins over 3, and 3 over REVIEW. "
                        "Put -- before file names that come from a wildcard.")
     p.add_argument("pdfs", nargs="*", metavar="PDF", help="PDF files to check")
     p.add_argument("--help", action="store_true", help="show this help and exit")
@@ -95,11 +112,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     import pymupdf  # imported here so --help and usage errors don't load PyMuPDF
 
-    from .engine import verify_pdf
+    from .engine import layers_in_use, verify_pdf
 
     # MuPDF prints its own "MuPDF error: ..." lines for a damaged PDF, on stdout by default.
     # stdout carries our report, and with --json it must be nothing but JSON.
     pymupdf.set_messages(fd=2)
+
+    try:
+        layers_in_use()
+    except SettingError as e:
+        # A mistyped TWOFACE_LAYERS, or OCR switched on with no Tesseract to run. It is the same
+        # for every file, so say it once. Nothing was checked: that is exit code 3, never 0.
+        print(f"{parser.prog}: error: {e}", file=sys.stderr)
+        if args.json:
+            failed = [{"filename": path, "verdict": None, "error": str(e)} for path in args.pdfs]
+            print(json.dumps(failed[0] if len(failed) == 1 else failed, indent=2))
+        return EXIT_ERROR
 
     codes: set[int] = set()
     results: list[dict] = []  # for --json: one entry per file, in the order given

@@ -1,6 +1,6 @@
 # Submission checklist
 
-**Deadline: December 26, 2026 at 5:00 PM Eastern Time (4:00 PM Central).** Source: the hackathon's Devpost page and its rules page, both read on Dec 21. An older note here said 12:00 AM; that was wrong. **We still submit on Dec 25**, a day early. `main` is the live site during judging (Dec 26 to Jan 7), so it is frozen then: see `docs/PLAN.md`.
+**Deadline: December 26, 2026 at 5:00 PM Eastern Time (4:00 PM Central).** Source: the hackathon's Devpost page and its rules page, both read on Dec 21. An older note here said 12:00 AM; that was wrong. Late entries are not judged: the page says "We won't judge late submissions." **We still submit on Dec 25**, a day early. `main` is the live site during judging (Dec 26 to Jan 7), so it is frozen then: see `docs/PLAN.md`.
 
 ## What to submit (from the hackathon page)
 - [ ] Project page: the name, what it does, how we built it and the tools we used (copy from `PROJECT_PAGE.md`)
@@ -10,7 +10,7 @@
 - [ ] Every teammate added to the project on Devpost
 - [ ] Every library, API and AI tool listed in the project description (the rules require it; copy the "Built with" section)
 - [ ] Project started after Nov 1, 2026 (first commit Dec 8, 2026)
-- [ ] Optional: opt in to Best Use of Deployxa, and add the live URL. Only if the project runs on Deployxa
+- [ ] Optional: opt in to **Best Use of Deployxa** when submitting, and add the live URL. The page asks for the opt-in only from projects deployed on Deployxa, so this waits for the deploy. It gave no prize details yet when we read it (Dec 21)
 
 ## Judging (25% each, from the hackathon page)
 | Criterion | What the judges ask | Evidence we show | Status |
