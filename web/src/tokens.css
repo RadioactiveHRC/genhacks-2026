@@ -1,0 +1,42 @@
+/* Every color, font size, space and radius lives here. styles.css only uses these names. */
+:root {
+  color-scheme: light dark;
+
+  /* Logo colors: near-black and red. Red means danger or accent; green only ever means safe. */
+  --red: #c62828; --green: #2e7d32; --graphite: #5c5c63; /* solid fills behind white text */
+  --bg: #f5f5f7; --card: #ffffff; --sunken: #ececf0; --ink: #0b0b0f; --muted: #626268; --line: #e3e3e8;
+  --red-text: #c62828; --green-text: #2a7530;
+  --red-tint: #fcefee; --green-tint: #edf6ee; --gray-tint: #f0f0f3;
+  --glass: rgba(245, 245, 247, .78);
+  --pill: #ffffff; --button: #0b0b0f; --button-text: #ffffff;
+
+  /* The two faces look the same in both themes: one is paper, the other is a machine. */
+  --paper: #fbf6ea; --paper-ink: #2b2620; --paper-muted: #6b6254; --paper-line: #e6dcc6;
+  --machine: #121217; --machine-ink: #dcdce3; --machine-muted: #9c9ca7; --machine-line: #2a2a33;
+  --machine-red: #ff7a73; --machine-green: #8fdc9b;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --t-13: 13px; --t-15: 15px; --t-17: 17px; --t-21: 21px; --t-28: 28px; --t-40: 40px; --t-56: 56px; --t-80: 80px;
+
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px; --s-8: 80px; --s-9: 120px;
+  --r-s: 8px; --r-m: 12px; --r-l: 20px; --r-full: 999px;
+  --shadow: 0 1px 2px rgba(11, 11, 15, .03), 0 12px 40px rgba(11, 11, 15, .06);
+  --shadow-lift: 0 2px 4px rgba(11, 11, 15, .04), 0 24px 64px rgba(11, 11, 15, .12);
+
+  --ease: cubic-bezier(.22, .61, .36, 1); --fast: 200ms; --slow: 500ms;
+  --header: 64px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0b0f; --card: #1a1a1f; --sunken: #26262d; --ink: #f5f5f7; --muted: #a5a5ad; --line: #2e2e36;
+    --red-text: #ff7a73; --green-text: #7fd68c;
+    --red-tint: #33191a; --green-tint: #17291a; --gray-tint: #26262d;
+    --glass: rgba(11, 11, 15, .74);
+    --pill: #4a4a55; --button: #f5f5f7; --button-text: #0b0b0f;
+    --shadow: none; --shadow-lift: 0 24px 64px rgba(0, 0, 0, .5);
+  }
+}
+
+@media (max-width: 767px) { :root { --header: 112px; --s-7: 32px; --s-8: 56px; --s-9: 72px; } }
