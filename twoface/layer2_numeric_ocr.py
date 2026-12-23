@@ -20,8 +20,9 @@ from typing import Optional
 import pymupdf
 from PIL import Image, ImageDraw, ImageOps
 
+from .errors import SettingError
 from .fields import Candidate, extract_value, normalize, values_in
-from .render import MAX_CROP_PIXELS, capped_dpi
+from .render import MAX_CROP_PIXELS, render_capped
 from .tokens import Box
 
 DPI = 400
@@ -119,9 +120,8 @@ def _remove_rules(img: Image.Image) -> Image.Image:
 
 def _prepare(page: "pymupdf.Page", clip: pymupdf.Rect, dpi: int = DPI, binarize: bool = False,
              rotate: int = 0) -> tuple[Image.Image, bool]:
-    # Giant display type gets a lower DPI so one crop can't blow the 512 MB budget.
-    pix = page.get_pixmap(dpi=capped_dpi(clip, dpi, MAX_CROP_PIXELS), clip=clip,
-                          colorspace=pymupdf.csGRAY, alpha=False)
+    # Giant display type gets fewer pixels so one crop can't blow the 512 MB budget.
+    pix, _ = render_capped(page, dpi, MAX_CROP_PIXELS, clip=clip, gray=True)
     img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     if rotate:
         img = img.rotate(rotate, expand=True, fillcolor=255)  # make vertical text horizontal
@@ -147,6 +147,28 @@ def _prepare(page: "pymupdf.Page", clip: pymupdf.Rect, dpi: int = DPI, binarize:
 # return nothing, while psm 8 ("one word") / 13 ("raw line") read them fine. We
 # only fall back when psm 7 returned nothing, so normal crops cost one call.
 _PSM_ORDER = (7, 8, 13)
+
+
+_tesseract_answers = False  # set once the program has answered; it is not asked again
+
+
+def require_tesseract() -> None:
+    """Raise SettingError unless the `tesseract` program can be run.
+
+    Without it every number came back REVIEW, one failed run at a time, while the report
+    and the health check still listed layer 2. Asked once: after the first yes this costs nothing.
+    """
+    global _tesseract_answers
+    if _tesseract_answers:
+        return
+    import pytesseract
+
+    try:
+        pytesseract.get_tesseract_version()
+    except (Exception, SystemExit) as exc:  # not found, or a program that does not answer as Tesseract does
+        raise SettingError("Layer 2 (OCR) is switched on, but the tesseract program cannot be run. "
+                           "Install Tesseract, or set TWOFACE_LAYERS=1 to run without OCR.") from exc
+    _tesseract_answers = True
 
 
 def _tesseract(img: Image.Image, kind: str, fallbacks: bool = True, psm: Optional[int] = None) -> tuple[str, float, list[str]]:
