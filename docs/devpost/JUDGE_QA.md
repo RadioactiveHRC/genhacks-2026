@@ -17,17 +17,17 @@ Vision-only pipelines aren't exposed, and the README says so. But many document 
 OCR by itself misreads digits on honest documents, and it cannot show that anything was tampered with. TwoFace reads only the financial tokens, and treats a disagreement between the text layer and the pixels as the evidence.
 
 **Q: How do you avoid false alarms?**
-When OCR disagrees with the text layer, TwoFace reads the crop again in a few different ways before it calls a mismatch. OCR noise usually goes away on another read, and in our benchmark every attack was still blocked. Result: 0 of 31 false alarms on held-out real PDFs we never tuned on, and 2 of 110 on all harmless documents (both sent to review, none blocked).
+When OCR disagrees with the text layer, TwoFace reads the crop again in a few different ways before it calls a mismatch. OCR noise usually goes away on another read, and in our benchmark every attack was still blocked. Result: 1 of 31 false alarms on held-out real PDFs we never tuned on, and 3 of 110 on all harmless documents (all sent to review, none blocked). The held-out one is a test file with bad fonts: TwoFace can't read its page completely, and it never passes a page like that.
 
 **Q: Why three layers?**
-Ablation: Layer 1 alone gets 87.5% detection with 11.8% false alarms. Layers 1 and 2 together get 100% with 1.8%. A lying font leaves no structural trace, so only the pixels catch it. Layer 3 (a vision model) is an optional tiebreaker and was off for the benchmark.
+Ablation: Layer 1 alone gets 87.5% detection with 12.7% false alarms. Layers 1 and 2 together get 100% with 2.7%. A lying font leaves no structural trace, so only the pixels catch it. Layer 3 (a vision model) is an optional tiebreaker and was off for the benchmark.
 
 **Q: Isn't 100% detection suspicious?**
 It is 72 of 72 on attacks we generated ourselves, with a 95% confidence interval of about 95% to 100%. We also developed the engine with those same 72, so there is no held-out attack set yet. It is not a claim about every possible attack. The limits are listed in the README: if an attacker edits both the pixels and the text, the two faces agree.
 
 ## Engineering
 **Q: Does it run under real conditions?**
-It runs in Docker with 512 MB of memory. On every pull request, CI starts that container, sends it hostile uploads and a burst of requests on a cold start, and checks that it is not killed for memory. In our benchmark run the median was 3.0 s per page and peak memory was 280 MB, measured in that image on a GitHub Actions runner; another CI run of the same code was more than a second per page faster. Those two numbers are from the benchmark run, not from a hosted site.
+It runs in Docker with 512 MB of memory. On every pull request, CI starts that container, sends it hostile uploads and a burst of requests on a cold start, and checks that it is not killed for memory. In our benchmark run the median was 2.4 s per page and peak memory was 287 MB, measured in that image on a GitHub Actions runner; two CI runs of the same code can differ by more than a second per page. Those two numbers are from the benchmark run, not from a hosted site.
 
 **Q: What if a document is built to be expensive to check?**
 One document gets a fixed amount of OCR: 600 Tesseract runs or 25 million pixels. Past that, the numbers that were not compared are marked and left out of the safe values, and the verdict is REVIEW (or BLOCK, if a number checked before the limit was already wrong), never PASS. Uploads are capped at 5 MB and 5 pages. In the Docker image each upload is also checked in a child process that is killed past 300 MB or 60 seconds, and the upload then gets a 422 that says why. What is left: uploads are checked one at a time, so a slow document can still make the next one wait, for up to that minute. A very heavy honest scan can hit those limits too; it then gets the same 422, not a verdict.
