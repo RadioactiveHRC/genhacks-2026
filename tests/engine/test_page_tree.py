@@ -146,7 +146,20 @@ def test_a_tree_that_loops_is_walked_once(monkeypatch):
 
 def test_a_page_tree_too_big_to_walk_is_not_called_read(monkeypatch):
     monkeypatch.setattr(page_reading, "MAX_PAGE_TREE_NODES", 2)
-    assert_not_passed(two_pages(), page=3)
+    report = verify_pdf(two_pages())
+    assert report.verdict == Verdict.REVIEW
+    assert "Pages 1, 2 and 3 of this file could not be read completely" in report.summary
+
+
+def test_a_big_tree_that_moves_a_page_leaves_no_safe_value(monkeypatch):
+    """The first branch claims no pages, so MuPDF's page 1 is the last page of the tree. What it
+    says was the value of page 1, and the summary named page 2 only."""
+    monkeypatch.setattr(page_reading, "MAX_PAGE_TREE_NODES", 50)
+    data = tree(b"[8 0 R 3 0 R]", 1, {8: node(b"[" + b"6 0 R " * 60 + b"]", 0)}, parent=8)
+    assert "$9,000.00" in extract_text(data)[0]
+    report = verify_pdf(data)
+    assert report.verdict == Verdict.REVIEW and report.safe_values == {}
+    assert "Pages 1 and 2 of this file could not be read completely" in report.summary
 
 
 def test_a_huge_array_is_not_queued_before_it_is_counted(monkeypatch):
@@ -156,7 +169,7 @@ def test_a_huge_array_is_not_queued_before_it_is_counted(monkeypatch):
     monkeypatch.setattr(page_reading.mupdf, "pdf_array_get", lambda a, i: fetched.append(i) or real(a, i))
     monkeypatch.setattr(page_reading, "MAX_PAGE_TREE_NODES", 50)
     data = tree(b"[3 0 R 8 0 R]", 1, {8: node(b"[" + b"6 0 R " * 1000 + b"]", 0)}, parent=8)
-    assert_not_passed(data, page=2)
+    assert "Pages 1 and 2 of this file could not be read completely" in verify_pdf(data).summary
     assert len(fetched) < 50
 
 

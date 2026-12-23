@@ -169,7 +169,8 @@ class PageReading:
         try:
             entries = self._page_entries()
             if entries is None:
-                return [counted]  # too many to walk: what lies beyond cannot be told
+                # Too many to walk. No page can be shown to be the one in the tree, and there may be more.
+                return list(range(counted + 1))
             return [n for n in range(max(counted, len(entries)))
                     if n >= counted or n >= len(entries) or entries[n] is None
                     or not _same(mupdf.pdf_lookup_page_obj(self._pdf, n), entries[n])]
