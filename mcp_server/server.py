@@ -42,9 +42,9 @@ def verify_financial_pdf(path: Optional[str] = None, pdf_base64: Optional[str] =
 
 
 def main() -> None:
-    # The same rule as the web API and the command line: a TWOFACE_LAYERS we do not understand,
-    # or OCR switched on with no Tesseract to run, stops the start with the reason. Started
-    # anyway, every call would fail one by one. stdout belongs to the protocol, so the reason
+    # The same rule as the web API and the command line: a layer or vision setting we do
+    # not understand, or OCR switched on with no Tesseract to run, stops the start with the
+    # reason. Started anyway, every call would fail one by one. stdout belongs to the protocol, so the reason
     # goes to stderr, where an MCP client's log shows it.
     try:
         layers_in_use()
