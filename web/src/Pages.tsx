@@ -121,7 +121,7 @@ def pay_invoice(invoice):
           <li>Severely degraded or low-DPI scans.</li>
           <li>Vision-only pipelines that never read the text layer.</li>
         </ul>
-        <p className="muted">Synthetic data only. All people, companies and accounts are fictional.</p>
+        <p className="muted">The demo and attack documents are synthetic: all people, companies and accounts in them are fictional. The benchmark also uses public sample PDFs from open-source projects.</p>
       </section>
     </div>
   );
