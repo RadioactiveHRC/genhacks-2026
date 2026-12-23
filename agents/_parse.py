@@ -31,17 +31,6 @@ def format_money(value: float) -> str:
     return f"${value:,.2f}"
 
 
-def parse_money(text: str) -> Optional[float]:
-    """'$4,200.00' -> 4200.0; None if there is no number."""
-    m = re.search(_MONEY, text)
-    if not m:
-        return None
-    try:
-        return float(m.group(1).replace(",", ""))
-    except ValueError:
-        return None
-
-
 def find_amount(text: str, labels: list[str]) -> Optional[float]:
     """Return the first amount after the first label (in priority order) that has one."""
     for label in labels:

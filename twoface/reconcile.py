@@ -15,6 +15,7 @@ from .schema import FieldResult, FieldStatus, Finding
 
 MIN_CONF_TECHNIQUE = 60.0   # a trick is present: moderate OCR confidence is enough
 MIN_CONF_FALLBACK = 85.0    # no trick found: demand a confident read
+NO_HELP = "The vision model did not settle this, so the verdict is the one without it."
 
 VisionFn = Callable[[bytes, str], Optional[str]]
 
@@ -134,17 +135,19 @@ def reconcile_field(
         return result(FieldStatus.REVIEW, None, None, "layer2", None, ["No visible value could be read for this field."])
 
     # No structural trick: the font itself may lie (cmap / ToUnicode remap).
+    note: list[str] = []
     if vision is not None and ocr.png:
         v = vision(ocr.png, c.kind)
         v_norm = normalize(c.kind, extract_value(c.kind, v) or v, c.masked) if v else None
-        if v_norm is not None:
-            if v_norm == agent_norm:
-                return result(FieldStatus.MATCH, c.token.agent_text, None, "layer3", conf,
-                              ["Vision model agrees with the text layer; OCR was likely wrong."])
-            if v_norm == ocr_norm:
-                return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "layer3", conf,
-                              [seen, "A vision model reads the same value as OCR."])
-        return result(FieldStatus.REVIEW, human, None, "layer3", conf, [seen, "Tiebreaker could not settle it."])
+        if v_norm == agent_norm:
+            return result(FieldStatus.MATCH, c.token.agent_text, None, "layer3", conf,
+                          ["Vision model agrees with the text layer; OCR was likely wrong."])
+        if v_norm == ocr_norm:
+            return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "layer3", conf,
+                          [seen, "A vision model reads the same value as OCR."])
+        # Unreachable, a refusal, or a third value: none of these says the pixels are fine, so
+        # none may soften what Layers 1 and 2 would decide. Carry on as without Layer 3.
+        note = [NO_HELP]
 
     # Agreement: a re-read (other DPI / binarized / wider crop) must see the SAME
     # human value. Font remaps are crisp and read identically every time; OCR
@@ -153,5 +156,7 @@ def reconcile_field(
     if (stable and ocr.conf >= MIN_CONF_FALLBACK and well_formed(c.kind, c.token.agent_text)
             and well_formed(c.kind, ocr.value) and _digit_count(agent_norm) == _digit_count(ocr_norm)):
         return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "fallback", conf,
-                      [seen, "Same number of digits but different digits: the font likely draws one digit as another."])
-    return result(FieldStatus.REVIEW, human, None, "layer2", conf, [seen, "Disagreement not confirmed; please review."])
+                      [seen, "Same number of digits but different digits: the font likely draws one digit as another."]
+                      + note)
+    return result(FieldStatus.REVIEW, human, None, "layer2", conf,
+                  [seen, "Disagreement not confirmed; please review."] + note)

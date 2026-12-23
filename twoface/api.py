@@ -63,7 +63,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # PDF lock; left to the first /api/health, it had to wait behind whatever PDF was being
     # checked (7.8 s behind one slow upload on a fresh container).
     if not _forced_mock():
-        # A TWOFACE_LAYERS we do not understand, or OCR switched on with no Tesseract to run,
+        # A layer or vision setting we do not understand, or OCR switched on with no Tesseract to run,
         # stops the start, with the reason in the log.
         # Started anyway, the site would look healthy while it quietly skipped a layer.
         layers_in_use()

@@ -3,7 +3,7 @@
 Only used when OCR and the text layer disagree and Layer 1 found no trick.
 Plain httpx calls, temperature 0, 20 s timeout, answers cached on disk.
 
-Env: TWOFACE_VISION_PROVIDER = gemini | openai | anthropic
+Env: TWOFACE_VISION_PROVIDER = gemini | openai | anthropic (any other name is a SettingError)
      GEMINI_API_KEY / OPENAI_API_KEY (+ OPENAI_BASE_URL) / ANTHROPIC_API_KEY
      TWOFACE_VISION_MODEL (default per provider below)
      TWOFACE_CACHE_DIR (default eval/cache/vision)
@@ -21,6 +21,8 @@ from typing import Optional
 
 import httpx
 
+from .errors import SettingError
+
 DEFAULT_MODELS = {"gemini": "gemini-2.0-flash", "openai": "gpt-4o-mini", "anthropic": "claude-3-5-haiku-latest"}
 _KEYS = {"gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 TIMEOUT = 20.0
@@ -30,9 +32,29 @@ PROMPT = {
 }.get
 
 
-def _provider() -> Optional[str]:
-    p = os.environ.get("TWOFACE_VISION_PROVIDER", "").strip().lower()
-    return p if p in _KEYS else None
+def chosen_provider() -> Optional[str]:
+    """The provider TWOFACE_VISION_PROVIDER names; None when it is unset or empty.
+
+    A name we do not know is an error. It used to be dropped: a typo left Layer 3 off, and
+    nothing said so.
+    """
+    raw = os.environ.get("TWOFACE_VISION_PROVIDER", "")
+    name = raw.strip().lower()
+    if name and name not in _KEYS:
+        raise SettingError(f"TWOFACE_VISION_PROVIDER={raw!r} is not understood. "
+                           f"Use {', '.join(_KEYS)}, or leave it empty.")
+    return name or None
+
+
+def missing_key() -> Optional[str]:
+    """A sentence saying so when a provider is chosen and its key is not set, else None.
+
+    Not an error: Layer 3 is optional and needs both, so it stays off.
+    """
+    p = chosen_provider()
+    if p is None or os.environ.get(_KEYS[p]):
+        return None
+    return f"TWOFACE_VISION_PROVIDER={p} but {_KEYS[p]} is not set, so Layer 3 (vision) is off."
 
 
 def _model(provider: str) -> str:
@@ -40,7 +62,7 @@ def _model(provider: str) -> str:
 
 
 def available() -> bool:
-    p = _provider()
+    p = chosen_provider()
     return bool(p and os.environ.get(_KEYS[p]))
 
 
@@ -115,7 +137,7 @@ def _save_answer(cache_file: Path, text: str) -> None:
 def read_value(png_bytes: bytes, kind: str = "amount") -> Optional[str]:
     """The characters the model sees in the crop, or None on any problem."""
     try:
-        provider = _provider()
+        provider = chosen_provider()
         if provider is None or not available():
             return None
         digest = hashlib.sha256(png_bytes + _model(provider).encode()).hexdigest()
