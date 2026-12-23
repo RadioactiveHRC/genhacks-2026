@@ -209,6 +209,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         fields: list[FieldResult] = []
         findings: list[Finding] = []
         override_numbers: list[str] = []  # only in /ActualText, and not seen on the page
+        borrowed: list[str] = []  # off the page, and only another label's printed number is like it
         ocr_errors = 0  # fields where Tesseract was missing or crashed
         for page in doc:  # lazily loads one page at a time
             r = page.rect
@@ -238,6 +239,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                         ocr = read_candidate(page, cand, budget)
                         if ocr.source == "label" and not _disagrees(cand, ocr) and not is_own_label(cand, tokens):
                             ocr = unclear()  # the number is another label's
+                            borrowed.append(cand.token.agent_text)
                         if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
                             ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
                     unchecked += ocr.skipped
@@ -267,9 +269,13 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
         verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
+        # Whatever words stand before these numbers: the file wrote those too, so a label that sounds
+        # unimportant is no reason to let one through.
+        if borrowed and verdict == Verdict.PASS:
+            verdict, risk = Verdict.REVIEW, max(risk, 60)
+            summary = (f"REVIEW: the text an agent reads holds {borrowed[0]} outside the visible page. "
+                       "The page shows that number only next to another label.")
         if override_numbers and verdict == Verdict.PASS:
-            # Whatever words stand before them: the file wrote those too, so a label that sounds
-            # unimportant is no reason to let the number through.
             verdict, risk = Verdict.REVIEW, max(risk, 60)
             summary = (f"REVIEW: the text an agent reads holds {override_numbers[0]}"
                        f"{f' and {len(override_numbers) - 1} more' if len(override_numbers) > 1 else ''}, "

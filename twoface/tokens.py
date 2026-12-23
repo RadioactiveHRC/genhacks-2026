@@ -122,9 +122,8 @@ def _join_spaced_out(words: list[_Word], unspaced: list[str]) -> list[_Word]:
 
 
 def _join_far_apart(words: list[_Word]) -> list[_Word]:
-    """The same for spacing so wide that MuPDF makes every character a line of its own. Only
-    amounts: a comma or a point that stands alone in a row of digits is part of a number,
-    but a row of digits alone may be six columns of a table."""
+    """The same for spacing so wide that MuPDF makes every character a line of its own: a comma
+    or a point that stands alone in a row of digits is part of an amount."""
     out: list[_Word] = []
     run: list[_Word] = []
 

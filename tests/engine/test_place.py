@@ -80,16 +80,21 @@ def test_the_labels_own_number_still_confirms_one_off_the_page():
     assert report.verdict == Verdict.PASS and of(report, "$4,200.00")[0].status == FieldStatus.MATCH
 
 
-def test_the_number_of_an_earlier_label_confirms_nothing():
+@pytest.mark.parametrize("earlier, own", [
+    ("Credit limit:", "Total Due"), ("Last year:", "Net Pay"), ("Unit price:", "Balance Due"),
+    ("Credit limit:", "Please pay"), ("Deposit held:", "Amount Due")])
+def test_the_number_of_an_earlier_label_confirms_nothing(earlier, own):
     """The text says "Credit limit: $9,300.00 Total Due $9,300.00", the second one off the page.
     Without a colon "Total Due" is not taken as its label, and "Credit limit" was."""
     def draw(c):
-        make.text(c, "Credit limit:", 72, 692, "visible")
+        make.text(c, earlier, 72, 692, "visible")
         make.text(c, "$9,300.00", 300, 692, "visible")
-        make.text(c, "Total Due", 72, 652, "visible")
+        make.text(c, own, 72, 652, "visible")
         make.text(c, "$9,300.00", 150, 842, "visible")
         make.picture(c, "$4,200.00", 300, 652)
-    on_page, off_page = of(verify_pdf(make.page(draw, crop=True)), "$9,300.00")
+    report = verify_pdf(make.page(draw, crop=True))
+    assert report.verdict != Verdict.PASS, report.summary
+    on_page, off_page = of(report, "$9,300.00")
     assert on_page.status == FieldStatus.MATCH and off_page.status == FieldStatus.REVIEW
 
 
