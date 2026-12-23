@@ -32,7 +32,7 @@ from twoface import __version__, verify_pdf
 from twoface.engine import layers_in_use
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
 from twoface.gate import MAX_BYTES, MAX_UPLOADS_IN_FLIGHT, TOO_LARGE_MESSAGE, UploadGate, UploadQueue
-from twoface.render import MAX_PAGE_PIXELS, capped_dpi, free_pdf_cache, is_mupdf_error
+from twoface.render import MAX_PAGE_PIXELS, free_pdf_cache, is_mupdf_error, render_capped
 from twoface.schema import Report, Verdict
 
 log = logging.getLogger(__name__)
@@ -46,6 +46,12 @@ WEB_DIST = ROOT / "web" / "dist"
 
 MAX_PAGES = 5
 RENDER_DPI = 110
+# One page's preview picture, before base64. Every page of the benchmark's 182 documents is
+# under half of this as a PNG. A full-page scan or photo is not (PNG cannot shrink grain), and
+# five pages of pure noise used to come back as 160 MB of JSON, enough to get a 512 MB
+# container killed. Those pages are sent as JPEG, with fewer pixels if that is still too big.
+MAX_PREVIEW_BYTES = 1024 * 1024
+PREVIEW_JPEG_QUALITY = 80
 # How many uploads may be inside the server at once, and their other limits: twoface/gate.py.
 _uploads = UploadQueue(MAX_UPLOADS_IN_FLIGHT)
 
@@ -167,25 +173,48 @@ def _mock_pdf(report: Report) -> bytes:
 # --------------------------------------------------------------------------- rendering
 
 
+def _preview(page: "pymupdf.Page") -> tuple[float, str, bytes]:
+    """One page as a picture for the web app: (the DPI it was drawn at, "png" or "jpeg", the
+    bytes), and never more than MAX_PREVIEW_BYTES.
+
+    Three steps, each only if the one before was too big: a PNG at 110 DPI (what every normal
+    page gets); the same pixels as a JPEG (a scan: a Letter page of grain is 2 MB as PNG and
+    0.2 MB as JPEG); then a JPEG of fewer pixels. The last step is for pictures made to be
+    incompressible, and it always ends, because each try has fewer pixels than the one before.
+
+    The page is drawn once. The last step scales the picture it already has: drawing the page
+    again for each try made a page that takes 13 s to draw hold the PDF lock for 24 s.
+    """
+    pix, dpi = render_capped(page, RENDER_DPI, MAX_PAGE_PIXELS)
+    kind, data = "png", pix.tobytes("png")
+    while len(data) > MAX_PREVIEW_BYTES:
+        if kind == "jpeg":  # JPEG was not enough: its size goes with the pixel count, so cut that
+            side = (MAX_PREVIEW_BYTES / len(data) * 0.8) ** 0.5  # what is kept of each side
+            smaller = pymupdf.Pixmap(pix, max(1, int(pix.width * side)), max(1, int(pix.height * side)), None)
+            if smaller.width * smaller.height >= pix.width * pix.height:
+                break  # down to a pixel or two: only a limit of a few hundred bytes gets here
+            pix, dpi = smaller, dpi * smaller.width / pix.width
+        kind, data = "jpeg", pix.tobytes("jpeg", jpg_quality=PREVIEW_JPEG_QUALITY)
+    return dpi, kind, data
+
+
 def _render_pages(pdf_bytes: bytes) -> list[dict]:
-    """Render each page to a PNG data URL, one page at a time (low memory)."""
+    """Render each page to a PNG (or, for a scan, JPEG) data URL, one page at a time (low memory)."""
     pages: list[dict] = []
     try:
         with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
             for i, page in enumerate(doc):
                 # A giant page gets a smaller preview; the overlay is placed in page points, so it still lines up.
-                dpi = capped_dpi(page.rect, RENDER_DPI, MAX_PAGE_PIXELS)
-                pix = page.get_pixmap(dpi=dpi, alpha=False)
-                png = pix.tobytes("png")
+                dpi, kind, picture = _preview(page)
                 pages.append({
                     "index": i,
                     "width": float(page.rect.width),
                     "height": float(page.rect.height),
-                    "dpi": dpi,
-                    "image": "data:image/png;base64," + base64.b64encode(png).decode(),
+                    "dpi": dpi if isinstance(dpi, int) else float(f"{dpi:.4g}"),
+                    "image": f"data:image/{kind};base64," + base64.b64encode(picture).decode(),
                 })
-                pix = None  # free the pixmap before the next page
-                free_pdf_cache()  # and the pictures MuPDF decoded for this one
+                del picture
+                free_pdf_cache()  # the pictures MuPDF decoded for this page
     except Exception as exc:
         if is_mupdf_error(exc):  # a page MuPDF cannot draw, such as one of no size
             raise NotAPDF("That PDF could not be read.") from exc

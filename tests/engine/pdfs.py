@@ -286,6 +286,40 @@ def build_picture_pages(pages: int = 1, side: int = 800) -> bytes:
     return data
 
 
+def build_noise_pages(pages: int = 1, side_px: int = 1573, harsh: bool = False) -> bytes:
+    """Pages covered by one picture of noise, sized so the 110 DPI preview shows it pixel for
+    pixel: the hardest picture there is to compress. `harsh` makes every colour value 0 or
+    255, which is worse than even noise for JPEG. All pages draw the same picture, so the PDF
+    stays small. Synthetic (seed 1337)."""
+    raw = random.Random(1337).randbytes(side_px * side_px * 3)
+    if harsh:
+        raw = raw.translate(bytes(0 if v < 128 else 255 for v in range(256)))
+    jpeg = pymupdf.Pixmap(pymupdf.csRGB, side_px, side_px, raw, False).tobytes("jpeg", jpg_quality=30)
+    doc = pymupdf.open()
+    xref = 0
+    for _ in range(pages):
+        page = doc.new_page(width=side_px * 72 / 110, height=side_px * 72 / 110)
+        xref = page.insert_image(page.rect, stream=None if xref else jpeg, xref=xref)
+        page.insert_text((72, 102), "Total Due: $1,250.00", fontsize=12)
+    data = doc.tobytes(garbage=3)
+    doc.close()
+    return data
+
+
+def build_page_of_size(width: float, height: float, text: str = "") -> bytes:
+    """One page with exactly this page box, however absurd: the size is written into the file
+    by hand, as a hostile file would have it."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    if text:
+        page.insert_text((72, 102), text, fontsize=12)
+    data = doc.tobytes()
+    doc.close()
+    box = b"/MediaBox[0 0 612 792]"
+    assert data.count(box) == 1, "PyMuPDF writes the page box another way now: rewrite this helper"
+    return data.replace(box, b"/MediaBox[0 0 %d %d]" % (width, height))
+
+
 def mupdf_store_bytes() -> int:
     """How many bytes MuPDF's store holds right now, from MuPDF's own debug report."""
     buf = pymupdf.mupdf.fz_new_buffer(4096)

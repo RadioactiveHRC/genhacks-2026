@@ -45,12 +45,20 @@ Send the same upload again after a few seconds. No other route is counted or tur
 
 A known limit: an upload holds its place while it arrives, while it waits and while it is checked. Three slow uploads can therefore keep the queue full, each for up to 120 seconds of arriving, and someone who sends again each time can keep it full for as long as they like. Other uploads get 503 meanwhile. `GET /api/health` and the sample documents are still answered (a sample document's first opening waits for the upload being checked, as above).
 
+**Page previews.** `pages[i].image` is a data URL to use as an image source, and `width` and `height` are the page's size in points. Place an overlay in page points (as a share of `width` and `height`), not in pixels, because the picture is not always 110 DPI:
+
+- A normal page is a PNG at 110 DPI. Every paper size up to A3 and Tabloid gets this.
+- A page that would be more than 2.5 megapixels at 110 DPI is drawn with fewer pixels, and `dpi` says how many. For an absurdly large page `dpi` is a fraction below 1.
+- A picture is at most 1 MB. A page whose PNG would be larger (a scan, a full-page photo) is sent as `data:image/jpeg;base64,...` instead, and with fewer pixels if the JPEG is still too large. So read the type from the data URL, and do not assume PNG.
+
+So the previews of one answer add up to at most 5 MB (about 6.7 MB as base64).
+
 ```jsonc
 // VerifyResponse
 {
   "report": { /* Report, see twoface/schema.py */ },
   "pages": [{ "index": 0, "width": 612, "height": 792, "dpi": 110,
-              "image": "data:image/png;base64,..." }],   // rendered with PyMuPDF, the same engine the detector uses
+              "image": "data:image/png;base64,..." }],   // rendered with PyMuPDF, the same engine the detector uses; see "Page previews"
   "agent_text": ["page 0 text exactly as the AI agent reads it"],
   "extractor": "pypdf"
 }
