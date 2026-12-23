@@ -3,11 +3,13 @@ test_sandbox.py noticing. Kept apart so that both files stay readable."""
 
 import os
 import sys
+import tempfile
 
 import pytest
 
-from tests.api.test_sandbox import MIB, _settings  # noqa: F401 - _settings is a fixture
+from tests.api.test_sandbox import MIB, _settings, check, inside_child, nothing_left, sample  # noqa: F401 - fixtures
 from twoface import sandbox
+from twoface.errors import PDFTooCostly
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "waitid"), reason="the sandbox needs os.waitid")
 
@@ -67,3 +69,34 @@ def test_a_process_still_in_its_parents_memory_is_counted_once(tmp_path, monkeyp
 
     monkeypatch.setattr(sandbox, "_statm", growing)
     assert sandbox.tree_rss(str(tmp_path), 10, 4096) == (100 + 100) * 4096
+
+
+# --------------------------------------------------------------------------- temporary files
+
+
+@pytest.mark.parametrize("stuck", [False, True], ids=["answered", "killed"])
+def test_no_temporary_file_of_an_upload_is_left(inside_child, nothing_left, monkeypatch, tmp_path, stuck):
+    """pytesseract writes a crop of the page to a temporary file and removes it in a `finally`,
+    which a killed child never reaches."""
+    box = tmp_path / "temp"
+    box.mkdir()
+    monkeypatch.setenv("TMPDIR", str(box))  # for the child
+    monkeypatch.setattr(tempfile, "tempdir", str(box))  # for this process, which has it by heart
+    inside_child(f"""
+        import tempfile, time, pymupdf
+        real = pymupdf.open
+        def writes(*args, **kwargs):
+            with tempfile.NamedTemporaryFile(prefix="tess_", delete=False) as left:
+                open(MARK, "w").write(left.name)
+            if {stuck}:
+                time.sleep(30)
+            return real(*args, **kwargs)
+        pymupdf.open = writes
+    """)
+    if stuck:
+        with pytest.raises(PDFTooCostly):
+            check(sample(), sandbox.Limits(seconds=2), started=nothing_left)
+    else:
+        check(sample(), started=nothing_left)
+    assert os.path.basename(inside_child.mark.read_text()).startswith("tess_")  # it was written,
+    assert os.listdir(box) == []  # and it is gone

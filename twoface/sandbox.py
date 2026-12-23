@@ -194,15 +194,23 @@ def run(job: str, pdf: bytes, limits: Limits, *, usage: Optional[dict] = None,
     stopped without an answer, and SandboxError for a bug of ours. `usage` is filled with
     "peak" (bytes, the larger of what we measured and what the child says) and "seconds".
     `started` is told the child's pid. Works in the calling thread. Whatever happens, no
-    process, zombie or open file is left behind.
+    process, zombie, open file or temporary file is left behind. That promise starts once the
+    child object exists: a KeyboardInterrupt inside Popen itself can leave a process (a signal
+    never raises in a server's worker thread, where this runs).
     """
     used = {} if usage is None else usage
     used.update(peak=0, seconds=0.0)
     path = os.environ.get("PYTHONPATH")
     env = {**os.environ, "PYTHONPATH": f"{ROOT}{os.pathsep}{path}" if path else str(ROOT)}
-    # A file and not a pipe: writing 5 MB can then never wait for a child that is not reading.
-    with tempfile.TemporaryFile() as job_file:
-        job_file.write(json.dumps({"job": job, "args": args, "seconds": limits.seconds}).encode() + b"\n")
+    # A folder for what the child and Tesseract put in temporary files. A killed check skips
+    # the `finally` that removes them (each kill left two files, crops of somebody's document),
+    # so we remove the whole folder, after the kill, on every way out.
+    scratch = tempfile.TemporaryDirectory(prefix="twoface-upload-", ignore_cleanup_errors=True)
+    # The job itself goes in a file and not a pipe: writing 5 MB can then never wait for a child
+    # that is not reading.
+    with scratch as folder, tempfile.TemporaryFile() as job_file:
+        header = {"job": job, "args": args, "seconds": limits.seconds, "tmp": folder}
+        job_file.write(json.dumps(header).encode() + b"\n")
         job_file.write(pdf)
         job_file.seek(0)
         begun = time.monotonic()
@@ -346,6 +354,7 @@ def child_main() -> None:
     header = json.loads(sys.stdin.buffer.readline())
     pdf = sys.stdin.buffer.read()
     signal.alarm(int(header["seconds"]) + 10)  # a backstop: we still end if the server dies
+    tempfile.tempdir = header["tmp"]  # pytesseract's files too: the server removes this folder
     _give_way()
     try:
         from . import api
