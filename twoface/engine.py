@@ -134,7 +134,10 @@ def _to_display(page: "pymupdf.Page", bbox: Box) -> tuple[float, float, float, f
 # One document at a time, whoever calls. PyMuPDF is not thread-safe, and two documents at once
 # do not fit in 512 MB. twoface/api.py holds its own lock around more than this call (the
 # upload and the previews too), always taken before this one. The MCP server and @guard had
-# none, and an MCP server runs each tool call on its own worker thread.
+# none, and an MCP server runs each tool call on its own worker thread. The turn includes
+# Layer 3's network call: letting go there would let a second document in beside an open one.
+# It does not survive os.fork(): a child forked while another thread is checking can never
+# take it. Nothing here forks (the upload sandbox and Tesseract are started as new programs).
 _one_document = threading.RLock()
 
 

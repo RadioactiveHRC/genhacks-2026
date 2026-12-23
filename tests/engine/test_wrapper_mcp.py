@@ -121,12 +121,18 @@ def test_the_mcp_server_starts_with_a_right_setting(monkeypatch):
     assert started == [{"transport": "stdio"}]
 
 
-def test_the_mcp_server_does_not_start_with_a_wrong_setting():
+@pytest.mark.parametrize("wrong, reason", [
+    ({"TWOFACE_LAYERS": "12"}, "TWOFACE_LAYERS"),
+    ({"PATH": "an-empty-folder"}, "tesseract program cannot be run"),  # OCR on, nothing to run
+])
+def test_the_mcp_server_does_not_start_with_a_wrong_setting(wrong, reason, tmp_path):
     """Started anyway, every call would fail one by one. The reason goes to stderr: stdout
     belongs to the protocol."""
-    env = {**os.environ, "TWOFACE_LAYERS": "12", "PYTHONPATH": str(ROOT)}
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env.pop("TWOFACE_LAYERS", None)
+    env.update({k: str(tmp_path) if k == "PATH" else v for k, v in wrong.items()})
     r = subprocess.run([sys.executable, "-m", "mcp_server.server"], cwd=ROOT, env=env,
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     assert r.returncode == 1
     assert r.stdout == ""
-    assert "twoface MCP server not started" in r.stderr and "TWOFACE_LAYERS" in r.stderr
+    assert "twoface MCP server not started" in r.stderr and reason in r.stderr
