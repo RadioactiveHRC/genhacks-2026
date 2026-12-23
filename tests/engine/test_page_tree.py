@@ -162,6 +162,26 @@ def test_a_big_tree_that_moves_a_page_leaves_no_safe_value(monkeypatch):
     assert "Pages 1 and 2 of this file could not be read completely" in report.summary
 
 
+def test_pages_written_inline_are_told_apart_by_what_they_say():
+    """They have no object number. MuPDF loads the second as its page 1, behind a branch that
+    claims no pages, so neither page of the file is the one that was read."""
+    page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]" + FONTS + b"/Contents %d 0 R>>"
+    data = tree(b"[8 0 R " + page % 4 + b"]", 1, {8: node(b"[" + page % 7 + b"]", 0)})
+    assert "$9,000.00" in extract_text(data)[0]
+    report = verify_pdf(data)
+    assert "Pages 1 and 2 of this file could not be read completely" in report.summary, report.summary
+    assert report.safe_values == {}
+    same = verify_pdf(tree(b"[" + page % 4 + page % 7 + b"]", 2))
+    assert (same.verdict, len(same.fields)) == (Verdict.PASS, 2), same.summary
+
+
+def test_a_page_that_the_tree_does_not_hold():
+    """MuPDF corrects a /Count that is too high, so this asks the walk itself. Only the page that
+    is missing is reported: the others are where the tree has them."""
+    with pymupdf.open(stream=two_pages(), filetype="pdf") as doc:
+        assert page_reading.PageReading(doc).unread_in_tree(3) == [2]
+
+
 def test_a_huge_array_is_not_queued_before_it_is_counted(monkeypatch):
     """Nested nodes can share one array, so queueing first could cost far more than the file."""
     fetched = []

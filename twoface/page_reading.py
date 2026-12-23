@@ -222,7 +222,7 @@ class PageReading:
             entries = []  # no /Contents: a page that really is blank
         else:
             entries = [contents]
-        return all([mupdf.pdf_is_stream(e) and self._decodes(e) for e in entries])  # a list: see _resources
+        return all([self._decodes(e) for e in entries])  # a list, so that none is skipped: see _resources
 
     def _resources(self, page_obj: "mupdf.PdfObj") -> bool:
         """The page's fonts and XObjects, and those of its forms: a form is a content stream of
@@ -313,7 +313,7 @@ class PageReading:
     def _decode(self, number: int) -> bool:
         """Run stream `number` through its filters to the end, a buffer at a time, keeping none
         of it. MuPDF does not raise for damaged data: it warns and stops early."""
-        try:
+        try:  # this raises for what is not a stream
             ended = _holds_end(self._within_limit(mupdf.pdf_open_stream_number(self._pdf, number)))
         except Exception as exc:
             if is_mupdf_error(exc):

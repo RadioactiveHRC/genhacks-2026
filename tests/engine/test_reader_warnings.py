@@ -165,6 +165,21 @@ def test_a_warning_while_the_page_is_loaded_counts(monkeypatch):
     assert unread(1) not in assert_not_passed(two_pages(), page=2).summary
 
 
+def test_a_warning_about_one_page_is_not_blamed_on_a_stream_that_another_shares(monkeypatch):
+    real = pymupdf.Document.__getitem__
+
+    def load(doc, index):
+        page = real(doc, index)
+        if index == 0:
+            pymupdf.mupdf.fz_warn("something is wrong with this page")
+        return page
+
+    monkeypatch.setattr(pymupdf.Document, "__getitem__", load)
+    data = pdfs.raw_pdf(CLEAN, pages=b"<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>", extra={
+        6: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]" + FONTS + b"/Contents 4 0 R>>"})
+    assert list(assert_not_passed(data).safe_values.values()) == ["$5,000.00"]  # page 2's
+
+
 def test_a_warning_from_before_the_page_does_not_count(monkeypatch):
     real = page_reading.PageReading.start
 
