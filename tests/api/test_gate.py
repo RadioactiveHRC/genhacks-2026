@@ -1,5 +1,5 @@
 """The queue of uploads and the gate in front of the app (twoface/gate.py): one PDF is checked
-at a time, three uploads may be inside the server, and the rest are refused before they are read."""
+at a time, three complete uploads may be inside the server, and the rest are refused."""
 
 import asyncio
 import json
