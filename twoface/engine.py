@@ -24,7 +24,8 @@ from . import layer3_vision
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
-from .layer2_numeric_ocr import OcrBudget, not_checked, read_candidate, reread, require_tesseract
+from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
+                                  reread, require_tesseract)
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
@@ -173,6 +174,8 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
 
         vision: Optional[Callable[[bytes, str], Optional[str]]] = timed_vision if vision_on else None
 
+        if run_ocr:
+            _keep_tesseract_temp_files_findable()  # TMPDIR may have changed since the import (macOS)
         budget = OcrBudget()  # what this document may spend on OCR, over all its pages
         unchecked = 0
         pages: list[PageInfo] = []
@@ -222,7 +225,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             findings.extend(page_findings)
             free_pdf_cache()  # so a document never holds the decoded pictures of more than one page
 
-        for f, n in zip(fields, dedupe_names([f.name for f in fields])):
+        for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
         verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
         timings["total"] = (time.perf_counter() - t_start) * 1000

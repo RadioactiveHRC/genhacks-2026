@@ -1,12 +1,16 @@
 """The verdict's rules: what a document's fields add up to, in which words, and which values
 an agent may act on."""
 
+import re
+
 import pymupdf
 import pytesseract
 
 import pdfs
 from twoface import verify_pdf
-from twoface.layer2_numeric_ocr import NOT_CHECKED
+import twoface.engine as engine
+import twoface.layer2_numeric_ocr as layer2
+from twoface.layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult
 from twoface.schema import FieldResult, FieldStatus, Verdict
 from twoface.verdict import decide
 from twoface.wrapper import NO_VISIBLE_VALUE, safe_text
@@ -292,3 +296,189 @@ def test_the_layer_1_only_wording():
     assert (verdict, risk, safe) == (Verdict.BLOCK, 90, {})
     assert summary.startswith("BLOCK (Layer 1 only): 2 fields use a hiding trick. Total Due: agent reads $1.00. " + INVISIBLE)
     assert "Layer 1 only" not in decide([one], [])[2] and decide([one], [])[3] == {"a": "$1.00"}
+
+
+# --- a crash is never a mismatch, and what the summary keeps ---------------------------
+
+def test_a_first_misreading_does_not_stand_when_the_second_look_crashed(monkeypatch):
+    """An honest scan: Layer 1 flags every number (its text layer is invisible), so one
+    reading at 60% or more used to be enough for a mismatch. The second look is what clears
+    such a number, and here it crashed: the first reading is unconfirmed, not a BLOCK."""
+    real, state = pytesseract.image_to_data, []
+
+    def fake(img, **kwargs):
+        if state:
+            raise RuntimeError("tesseract crashed")  # every run after the misreading
+        if "$" not in kwargs["config"]:
+            return real(img, **kwargs)  # dates and plain numbers before it are read as they are
+        state.append(1)
+        return {"text": ["$99.99"], "conf": ["70"]}
+
+    monkeypatch.setattr(pytesseract, "image_to_data", fake)
+    report = verify_pdf(pdfs.build_searchable_scan())
+    misread = next(f for f in report.fields if f.human_sees == "$99.99")
+    assert misread.attack_type == "invisible_text" and misread.status == REVIEW
+    assert misread.evidence[-1] == OCR_FAILED and "Rendered pixels read $99.99 (OCR 70%)." in misread.evidence
+    assert not [f for f in report.fields if f.status in (MISMATCH, HIDDEN)]
+    assert report.verdict == Verdict.REVIEW and misread.name not in report.safe_values
+    assert "humans see" not in report.summary and "nothing is visible" not in report.summary
+    assert "OCR failed on " in report.summary
+
+
+def test_a_repeated_wrong_reading_is_not_a_mismatch_when_the_second_look_crashed(monkeypatch):
+    """The same wrong number three times, then a crash. Without the crash this is the font-remap
+    rule's mismatch; with it, the look that could have cleared the number never finished."""
+    calls: list[int] = []
+
+    def fake(img, **kwargs):
+        calls.append(1)
+        if len(calls) > 3:
+            raise RuntimeError("tesseract crashed")
+        return {"text": ["$99.99"], "conf": ["96"]}
+
+    monkeypatch.setattr(pytesseract, "image_to_data", fake)
+    report = verify_pdf(price_list(rows=1))
+    assert len(calls) == 4 and (report.fields[0].status, report.fields[0].human_sees) == (REVIEW, "$99.99")
+    assert report.verdict == Verdict.REVIEW and report.safe_values == {}
+
+
+def test_nothing_read_plus_a_crash_is_not_called_hidden(monkeypatch):
+    """Layer 1 flagged the total, the first look read nothing and saw no ink, and the second
+    look crashed. "Nothing visible on the page" would be a claim nobody checked to the end."""
+    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, budget=None: OcrResult(source="none"))
+
+    def crashed(page, cand, first, budget=None):
+        first.error = True
+        return first
+
+    monkeypatch.setattr(engine, "reread", crashed)
+    report = verify_pdf(pdfs.build(pdfs.invisible))
+    assert HIDDEN not in [f.status for f in report.fields] and report.verdict == Verdict.REVIEW
+    assert "nothing is visible" not in report.summary
+
+
+def test_the_field_itself_says_that_ocr_failed_and_that_is_enough():
+    """decide() hears of a failure twice: the engine's count and the field's own line. A date
+    is never a key field, so only this rule keeps a crash on one from passing."""
+    date = field("due", REVIEW, label="Due Date", kind="date", evidence=[OCR_FAILED])
+    verdict, risk, summary, _ = decide([field("a", MATCH, human="$1.00"), date], [])
+    assert (verdict, risk, summary) == (Verdict.REVIEW, 50, "REVIEW: " + OCR_FAILED_1_OF_2)
+
+
+def test_a_pass_turned_into_review_keeps_what_the_pass_sentence_knew():
+    ok = field("a", MATCH, human="$1.00")
+    broken = field("fee", REVIEW, label="Fee", evidence=[OCR_FAILED])
+    flagged = field("tip", REVIEW, label="Tip", attack="tiny_text", evidence=["Font size is 0.5 pt.", UNREAD])
+    assert decide([ok, broken, flagged], [])[2] == (
+        "REVIEW: OCR failed on 1 of 3 financial fields, so the page could not confirm it. "
+        "1 other minor field could not be double-checked by OCR. "
+        "Layer 1 flagged 1 of the minor fields, for example Tip: Font size is 0.5 pt.")
+    only = field("tip", REVIEW, label="Tip", attack="tiny_text", evidence=["Font size is 0.5 pt.", OCR_FAILED])
+    assert decide([ok, only], [])[2] == "REVIEW: " + OCR_FAILED_1_OF_2 + " Layer 1 flagged a minor field (Tip): Font size is 0.5 pt."
+
+
+def test_one_field_is_said_in_the_singular():
+    assert decide([field("a", MATCH, human="$1.00")], [])[2] == "PASS: the 1 financial field matches what a human sees."
+    assert decide([unread("fee", label="Fee")], [])[2] == (
+        "PASS: the 1 financial field is a minor one that could not be double-checked by OCR, with no sign of tampering.")
+    assert "1 of 1 financial field was not compared with the page" in decide([skipped("x")], [], 1)[2]
+
+
+# --- the risk numbers and the small print of the summaries -----------------------------
+
+def test_risk_never_leaves_its_range():
+    trick = field("t", HIDDEN, label="Total Due", evidence=[INVISIBLE])
+    assert decide([trick] * 6, [], ocr_ran=False)[1] == 100  # 80 + 5 each would be 110
+    assert decide([field(f"b{i}", MISMATCH, human="$2.00") for i in range(6)], [])[1] == 100
+    one = field("a", MATCH, human="$1.00")
+    assert [decide([one], [None] * k, ocr_ran=False)[1] for k in (0, 3, 50)] == [0, 9, 25]  # 3 a finding, at most 25
+    assert [decide([], [None] * k, ocr_ran=False)[1] for k in (0, 3, 50)] == [0, 9, 25]
+    assert [decide([one], [None] * k)[1] for k in (0, 3, 50)] == [0, 9, 25]
+
+
+def test_a_trick_on_a_skipped_minor_field_counts_too():
+    minor = skipped("tip", "Font size is 0.5 pt.", label="Tip", attack="tiny_text")
+    verdict, risk, summary, _ = decide([field("a", MATCH, human="$1.00"), minor], [], 1)
+    assert (verdict, risk) == (Verdict.REVIEW, 75) and "key field" not in summary
+    assert summary.endswith("Layer 1 flagged 1 of the fields that were not compared, for example Tip: Font size is 0.5 pt.")
+
+
+def test_a_block_names_one_skipped_field_in_the_singular():
+    bad = field("total", MISMATCH, label="Total Due", human="$2.00")
+    assert " 1 more field was not compared with the page: " in decide([bad, skipped("b")], [], 1)[2]
+
+
+def test_at_most_three_fields_are_named_in_a_summary():
+    bad = [field(f"t{i}", MISMATCH, label=f"Total {i}", human="$2.00") for i in range(4)]
+    summary = decide(bad, [])[2]
+    assert summary.startswith("BLOCK: 4 fields disagree. ") and "Total 2:" in summary and "Total 3:" not in summary
+    tricks = [field(f"t{i}", HIDDEN, label=f"Total {i}", evidence=[INVISIBLE]) for i in range(4)]
+    off = decide(tricks, [], ocr_ran=False)[2]
+    assert "Total 2:" in off and "Total 3:" not in off
+    keys = decide([unread(f"t{i}", label=f"Total {i}") for i in range(4)], [])[2]
+    assert "Total 2:" in keys and "Total 3:" not in keys
+
+
+# --- OCR off: no field speaks for the page ---------------------------------------------
+
+def test_with_ocr_off_no_field_has_a_human_sees(monkeypatch):
+    monkeypatch.setenv("TWOFACE_LAYERS", "1")
+    for pdf in (pdfs.build(pdfs.clean), pdfs.build(pdfs.invisible)):
+        report = verify_pdf(pdf)
+        assert report.fields and all(f.human_sees is None and f.evidence[-1] == OCR_OFF for f in report.fields)
+    assert OCR_OFF.startswith("Not compared with the page")  # the web app prints "not compared" on these words
+
+
+# --- the value of a mismatch is the first look's own reading ----------------------------
+
+def test_a_longer_number_from_the_second_look_never_replaces_the_first_reading(monkeypatch):
+    """The page prints $1,250.00 next to a "3", and the text layer says $9,250.00. The first
+    look read the amount exactly. The second look's wide crops glue the neighbour on and read
+    "$31,250.00" twice. A number printed nowhere must not be handed on as the page's value."""
+    exact = dict(value="$1,250.00", conf=96.0, ink=True, all_values=["$1,250.00"])
+    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, budget=None: OcrResult(**exact))
+
+    def second_look(page, cand, first, budget=None):
+        first.alt_values = ["$1,250.00", "$1,250.00", "$31,250.00", "$31,250.00"]
+        return first
+
+    monkeypatch.setattr(engine, "reread", second_look)
+    report = verify_pdf(pdfs.build(pdfs.invisible))
+    total = next(f for f in report.fields if f.name == "total_due")
+    assert (total.status, total.human_sees, total.ocr_confidence) == (MISMATCH, "$1,250.00", 96.0)
+    assert report.verdict == Verdict.BLOCK and report.safe_values["total_due"] == "$1,250.00"
+    assert not any("31,250" in line for f in report.fields for line in f.evidence) and "31,250" not in report.summary
+
+
+def test_the_real_second_look_does_not_let_a_glued_neighbour_win(monkeypatch):
+    """The same, one layer down: the real second look runs, and only its two wide crops are
+    made to read a neighbouring "3" glued onto the amount, as they do on a real page that
+    prints a digit beside it. The value handed on must stay the first look's reading."""
+    before = verify_pdf(pdfs.build(pdfs.invisible))
+    real, narrowest, glued = layer2._ocr_box, {}, []
+
+    def with_a_neighbour(page, box, kind, *args, **kwargs):
+        res = real(page, box, kind, *args, **kwargs)
+        line, width = round(box[1]), box[2] - box[0]
+        narrowest[line] = min(narrowest.get(line, width), width)
+        if kind == "amount" and res.all_values and width > narrowest[line] * 1.05:  # a wide crop
+            res.all_values = [re.sub(r"(?=\d)", "3", res.all_values[0], count=1)]
+            res.value = res.all_values[0]
+            glued.append(res.value)
+        return res
+
+    monkeypatch.setattr(layer2, "_ocr_box", with_a_neighbour)
+    report = verify_pdf(pdfs.build(pdfs.invisible))
+    assert len(glued) >= 2 and len(set(glued)) == 1  # the longer number was read twice
+    assert report.verdict == before.verdict == Verdict.BLOCK and report.safe_values == before.safe_values
+    assert [(f.status, f.human_sees) for f in report.fields] == [(f.status, f.human_sees) for f in before.fields]
+    assert glued[0] not in report.safe_values.values() and glued[0].lstrip("$") not in report.summary
+
+
+def test_a_label_that_holds_the_summary_s_own_words_is_printed_as_it_is():
+    """The two Layer 1 sentences are built from their parts. Replacing words in the finished
+    sentence would also rewrite a field's label that happens to contain them."""
+    ok = field("a", MATCH, human="$1.00")
+    odd = "We flagged it (x) of them,"
+    only = field("tip", REVIEW, label=odd, attack="tiny_text", evidence=["Font size is 0.5 pt.", OCR_FAILED])
+    assert decide([ok, only], [])[2] == f"REVIEW: {OCR_FAILED_1_OF_2} Layer 1 flagged a minor field ({odd}): Font size is 0.5 pt."
