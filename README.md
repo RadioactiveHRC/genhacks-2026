@@ -4,7 +4,7 @@
 
 TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, bank statements). It catches documents where the **rendered page** a human approves says one thing and the **text layer** the AI agent parses says another. It blocks the agent and returns the values a human actually sees.
 
-> GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic data only · built with Claude Code
+> GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic demo and attack documents · built with Claude Code
 
 ![TwoFace demo: the human sees $4,200.00, the AI agent reads $42,000.00](docs/img/demo-invoice.png)
 
@@ -32,9 +32,9 @@ Every number here comes from [`eval/results/report.md`](eval/results/report.md),
 | Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
 | Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
 | Tampered fields where TwoFace recovered the true value | 91.4% | — |
-| Speed / memory | median 1.8 s per page, peak 341 MB (under the 512 MB budget) | — |
+| Speed / memory | median 3.0 s per page, peak 280 MB (under the 512 MB budget) | — |
 
-The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest.
+The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest. Speed and memory were measured in that image, limited to 512 MB, on a GitHub Actions runner. Speed depends on the machine: two CI runs of the same code differed by more than a second per page.
 
 The ablation shows why both layers matter:
 
@@ -95,6 +95,7 @@ def pay_invoice(invoice): ...
 ```
 - **REST:** `curl -F file=@invoice.pdf http://localhost:8000/api/verify`
 - **MCP:** `python -m mcp_server.server` exposes `verify_financial_pdf` to any MCP client (Claude Desktop, Claude Code). See [docs/MCP.md](docs/MCP.md).
+- **CLI:** `python -m twoface invoice.pdf` prints one verdict per file, with the fields that differ; add `--json` for the full Report. The exit code works as a pipeline gate: 0 = every file PASS, 1 = a REVIEW, 2 = a BLOCK, 3 = a file could not be checked. When files differ, BLOCK wins. With a wildcard, write `python -m twoface -- *.pdf`: after `--`, a file whose name starts with `-` is read as a file, not as an option.
 
 ## Run it
 ```bash
@@ -129,7 +130,7 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
-- Field recovery is 91%, not 100%: for some off-page tricks we can prove the hidden value exists but can't read the visible one.
+- Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
 - Layer 3 was not used in the benchmark, because no API key was configured.
 - We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning.
 
@@ -149,6 +150,7 @@ Other honest notes:
 - All attack documents are synthetic, with fictional people, companies and accounts. Routing numbers use the invalid `99` prefix.
 - Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them; the fetch scripts download them.
 - **AI tools:** built with Claude Code (Anthropic).
-- **Open-source libraries:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Pydantic, the MCP Python SDK, React, Vite.
+- **Open-source libraries and tools:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Uvicorn, python-multipart, httpx, Pydantic, the MCP Python SDK, pytest, React, TypeScript, Vite, Docker, the DejaVu fonts (`attacks/fonts/`).
+- **Optional APIs, off by default:** the Layer 3 vision tiebreaker and the demo agents' LLM mode call the Gemini, OpenAI or Anthropic API only when a provider is chosen and its key is set (see `.env.example`). The benchmark numbers use neither.
 
 MIT License.

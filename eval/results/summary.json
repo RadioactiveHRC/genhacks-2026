@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-16T17:46:32+00:00",
+  "generated_at": "2026-12-23T08:49:12+00:00",
   "split": "all",
   "corpus": {
     "attack": 72,
@@ -17,7 +17,7 @@
     "harmful_action_rate_raw": 0.875,
     "harmful_action_rate_guarded": 0.0,
     "field_recovery": 0.9139784946236559,
-    "median_sec_per_page": 1.8154481834999388
+    "median_sec_per_page": 2.9719895974999417
   },
   "per_vector": [
     {
@@ -208,9 +208,9 @@
     }
   },
   "latency": {
-    "median_sec_per_page": 1.8154481834999388,
-    "p95_sec_per_page": 4.806137994649745,
-    "peak_rss_mb": 340.9
+    "median_sec_per_page": 2.9719895974999417,
+    "p95_sec_per_page": 7.729038350849983,
+    "peak_rss_mb": 280.1
   },
   "ablation": [
     {
