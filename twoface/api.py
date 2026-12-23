@@ -28,7 +28,7 @@ from agents import guarded
 from agents.base import AP_AGENT, UNDERWRITER
 from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
-from twoface import __version__, verify_pdf
+from twoface import __version__, sandbox, verify_pdf
 from twoface.engine import layers_in_use
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
 from twoface.gate import MAX_BYTES, MAX_UPLOADS_IN_FLIGHT, TOO_LARGE_MESSAGE, UploadGate, UploadQueue
@@ -58,6 +58,7 @@ _uploads = UploadQueue(MAX_UPLOADS_IN_FLIGHT)
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    limits = sandbox.from_env()  # first: a sandbox setting we do not understand stops the start
     # Find out before the first visitor whether the real engine is there. The probe needs the
     # PDF lock; left to the first /api/health, it had to wait behind whatever PDF was being
     # checked (7.8 s behind one slow upload on a fresh container).
@@ -67,6 +68,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Started anyway, the site would look healthy while it quietly skipped a layer.
         layers_in_use()
         await run_in_threadpool(_probe_engine)
+    if limits is not None:  # in mock mode too: uploads are still opened and drawn there
+        await run_in_threadpool(sandbox.check_start, limits)
     yield
 
 
@@ -224,12 +227,17 @@ def _render_pages(pdf_bytes: bytes) -> list[dict]:
     return pages
 
 
+def _check_magic(pdf_bytes: bytes) -> None:
+    """Refuse what does not even say it is a PDF. Nothing is parsed."""
+    if b"%PDF" not in pdf_bytes[:1024]:
+        raise NotAPDF("That file is not a PDF.")
+
+
 def _check_pdf(pdf_bytes: bytes) -> None:
     """Our own cheap validation so bad uploads get a clean 422 in every mode."""
     if len(pdf_bytes) > MAX_BYTES:
         raise PDFTooLarge(TOO_LARGE_MESSAGE)
-    if b"%PDF" not in pdf_bytes[:1024]:
-        raise NotAPDF("That file is not a PDF.")
+    _check_magic(pdf_bytes)
     try:
         with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
             if doc.needs_pass:
@@ -317,6 +325,36 @@ def _verify_bytes(pdf_bytes: bytes, filename: str) -> tuple[Report, list[str], b
     return _unanalyzed_report(filename, pdf_bytes), text, True
 
 
+# What the two upload routes do with a file's bytes: here, or in the sandbox's child process.
+def _verify_job(data: bytes, filename: str) -> dict:
+    report, text, mock = _verify_bytes(data, filename)
+    return _build_response(report, data, text, mock)
+
+
+def _agent_job(data: bytes, filename: str, agent: str, guard: bool) -> dict:
+    report, text, mock = _verify_bytes(data, filename)
+    out = guarded.run(data, agent, guard, report=report, text="\n".join(text)).to_dict()
+    if mock:
+        out["mock"] = True
+    return out
+
+
+UPLOAD_JOBS = {"verify": _verify_job, "agent": _agent_job}
+
+
+def _do_upload(job: str, data: bytes, response: Response, **args: Any) -> dict:
+    """Run one upload job while holding _pdf_lock. With the sandbox on (twoface/sandbox.py) a
+    child process does it and this one never parses the file."""
+    limits = sandbox.from_env()
+    if limits is None:
+        return UPLOAD_JOBS[job](data, **args)
+    _check_magic(data)  # a non-PDF must not cost a process
+    usage: dict = {}
+    out = sandbox.run(job, data, limits, usage=usage, **args)
+    response.headers[sandbox.HEADER] = sandbox.header_value(usage)
+    return out
+
+
 def _scenario(scenario_id: str) -> dict:
     for s in SCENARIOS:
         if s["id"] == scenario_id:
@@ -349,10 +387,13 @@ async def health() -> dict:
     if _engine_ok is None and not _forced_mock():
         await run_in_threadpool(_probe_engine)  # only when the app runs without its lifespan
     mock = _mock_mode()
+    limits = sandbox.from_env()
+    boxed = False if limits is None else {"memory_mb": limits.memory_mb, "seconds": limits.seconds}
     # "layers" is what an upload is checked with right now, so a deploy with OCR switched off
     # cannot pass for a healthy one. After the start it reads the environment and one flag
     # (Tesseract answered): still nothing to wait for.
-    return {"ok": True, "version": __version__, "mock": mock, "layers": [] if mock else layers_in_use()}
+    return {"ok": True, "version": __version__, "mock": mock, "layers": [] if mock else layers_in_use(),
+            "sandbox": boxed}
 
 
 @app.get("/api/scenarios")
@@ -383,13 +424,12 @@ def verify_scenario(scenario_id: str) -> dict:
 
 
 @app.post("/api/verify")
-def verify_upload(file: UploadFile = File(...)) -> dict:
+def verify_upload(response: Response, file: UploadFile = File(...)) -> dict:
     # Plain `def`: FastAPI runs it in a thread, so a slow PDF never freezes other visitors.
     _check_upload_size(file)
     with _pdf_lock:
         data = _read_upload(file)
-        report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
-        return _build_response(report, data, text, mock)
+        return _do_upload("verify", data, response, filename=file.filename or "upload.pdf")
 
 
 @app.post("/api/scenarios/{scenario_id}/agent")
@@ -410,6 +450,7 @@ def agent_scenario(scenario_id: str, guard: bool = Query(False)) -> dict:
 
 @app.post("/api/agent")
 def agent_upload(
+    response: Response,
     file: UploadFile = File(...),
     agent: str = Query(AP_AGENT),
     guard: bool = Query(False),
@@ -419,11 +460,8 @@ def agent_upload(
     _check_upload_size(file)
     with _pdf_lock:
         data = _read_upload(file)
-        report, text, mock = _verify_bytes(data, file.filename or "upload.pdf")
-        out = guarded.run(data, agent, guard, report=report, text="\n".join(text)).to_dict()
-    if mock:
-        out["mock"] = True
-    return out
+        return _do_upload("agent", data, response, filename=file.filename or "upload.pdf",
+                          agent=agent, guard=guard)
 
 
 @app.get("/api/benchmark")
