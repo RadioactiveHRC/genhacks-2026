@@ -3,8 +3,11 @@ test_sandbox.py noticing. Kept apart so that both files stay readable."""
 
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -318,7 +321,7 @@ def test_the_header_gives_the_real_numbers(monkeypatch):
     monkeypatch.setenv("TWOFACE_SANDBOX", "1")
     said = upload(TestClient(api.app), "/api/verify", sample()).headers[sandbox.HEADER]
     peak, seconds = (part.split("=")[1] for part in said.split("; "))
-    assert 40 < int(peak.removesuffix("MiB")) <= 260 and 0 < float(seconds) <= 60
+    assert 40 < int(peak.removesuffix("MiB")) <= 300 and 0 < float(seconds) <= 60
 
 
 def test_the_server_opens_no_pdf_with_either_library(monkeypatch):
@@ -373,3 +376,87 @@ def test_the_image_compiles_what_every_child_imports():
     before_user = steps[:steps.index("USER app")]  # root: the app's user cannot write there
     compiled = " ".join(step for step in before_user if step.startswith("RUN python -m compileall "))
     assert 'sysconfig.get_path("stdlib")' in compiled and "twoface agents attacks" in compiled
+
+
+# --------------------------------------------------------------------------- what a killed child leaves
+
+
+def test_only_the_group_of_an_ended_child_is_collected():
+    """What a killed checker had started is handed to this server where it is the container's
+    first process (our image). It has to be collected, or it stays in the process table for
+    good; and no other child of the server may be collected with it."""
+    ours, other = (subprocess.Popen(["sleep", "60"], start_new_session=True) for _ in range(2))
+    try:
+        os.killpg(other.pid, signal.SIGKILL)
+        os.waitid(os.P_PID, other.pid, os.WEXITED | os.WNOWAIT)  # it has ended, and nobody collected it
+        os.killpg(ours.pid, signal.SIGKILL)
+        sandbox._reap_group(ours.pid)  # at once, so it has to wait for the dying one
+        with pytest.raises(ChildProcessError):
+            os.waitid(os.P_PID, ours.pid, os.WEXITED | os.WNOHANG)
+        assert os.waitid(os.P_PID, other.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    finally:
+        for process in (ours, other):
+            process.kill()
+            process.wait()
+
+
+def test_collecting_a_group_with_nothing_of_ours_returns_at_once(monkeypatch):
+    monkeypatch.setattr(sandbox, "REAP_SECONDS", 30)
+    ended = subprocess.Popen(["true"], start_new_session=True)
+    ended.wait()
+    began = time.monotonic()
+    sandbox._reap_group(ended.pid)
+    assert time.monotonic() - began < 5  # far from the 30 s it would wait for something alive
+
+
+def test_collecting_waits_only_so_long_for_what_is_still_alive(monkeypatch):
+    monkeypatch.setattr(sandbox, "REAP_SECONDS", 0.05)
+    alive = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        began = time.monotonic()
+        sandbox._reap_group(alive.pid)
+        assert 0.05 <= time.monotonic() - began < 2 and alive.poll() is None
+    finally:
+        alive.kill()
+        alive.wait()
+
+
+def test_every_ended_child_has_its_group_collected(monkeypatch):
+    asked, pids = [], []
+    monkeypatch.setattr(sandbox, "_reap_group", asked.append)
+    sandbox.run("ping", b"", sandbox.Limits(), started=pids.append)
+    assert len(pids) == 1 and asked == pids
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux lets a process ask for orphans")
+def test_what_a_killed_checker_had_started_does_not_stay_as_a_zombie(inside_child):
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    # PR_SET_CHILD_SUBREAPER: orphans come to this process, as they do to a container's first one.
+    assert libc.prctl(36, 1, 0, 0, 0) == 0
+    try:
+        inside_child("""
+            import subprocess, time
+            subprocess.Popen(["sleep", "60"])
+            time.sleep(60)
+        """)
+        pids: list = []
+        with pytest.raises(PDFTooCostly):
+            sandbox.run("ping", b"", sandbox.Limits(seconds=1.5), started=pids.append)
+        with pytest.raises(ChildProcessError):  # nothing of that group is still ours to collect
+            os.waitid(os.P_PGID, pids[0], os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    finally:
+        libc.prctl(36, 0, 0, 0, 0)
+
+
+def test_a_kernel_that_does_not_list_children_is_noticed(tmp_path, monkeypatch, caplog):
+    me = str(os.getpid())
+    assert not sandbox._lists_children(str(tmp_path))
+    (tmp_path / me / "task" / me).mkdir(parents=True)
+    (tmp_path / me / "task" / me / "children").write_text("")
+    assert sandbox._lists_children(str(tmp_path))
+    monkeypatch.setattr(sandbox.sys, "platform", "linux")
+    monkeypatch.setattr(sandbox, "_lists_children", lambda: False)
+    sandbox.check_start(sandbox.Limits())
+    assert "is not counted against TWOFACE_SANDBOX_MB" in caplog.text

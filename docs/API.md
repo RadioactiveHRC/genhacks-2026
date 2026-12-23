@@ -18,7 +18,7 @@ All routes are under `/api`. The built web app is served at `/`.
 
 | Method & path | Returns |
 |---|---|
-| `GET /api/health` | `{"ok": true, "version": "0.1.0", "mock": false, "layers": ["layer1", "layer2"], "sandbox": {"memory_mb": 260, "seconds": 60}}`. `layers` is what an upload is checked with right now, in the words of `Report.layers_used`: `layer2` is listed only if Tesseract answered when it was first asked, and `layer3` only if a vision provider and its key are set (the key is not tried). It is `[]` in mock mode. `sandbox` is `false` when uploads are not sandboxed, and otherwise the limits one upload gets (see "Sandbox" below) |
+| `GET /api/health` | `{"ok": true, "version": "0.1.0", "mock": false, "layers": ["layer1", "layer2"], "sandbox": {"memory_mb": 300, "seconds": 60}}`. `layers` is what an upload is checked with right now, in the words of `Report.layers_used`: `layer2` is listed only if Tesseract answered when it was first asked, and `layer3` only if a vision provider and its key are set (the key is not tried). It is `[]` in mock mode. `sandbox` is `false` when uploads are not sandboxed, and otherwise the limits one upload gets (see "Sandbox" below) |
 | `GET /api/scenarios` | `SCENARIOS` list |
 | `GET /api/scenarios/{id}/pdf` | `application/pdf` (so judges can download the file and try it in other tools) |
 | `POST /api/scenarios/{id}/verify` | `VerifyResponse` |
@@ -39,14 +39,14 @@ Send the same upload again after a few seconds. No other route is counted or tur
 
 **Refused (422, 400).** `detail` is a sentence to show the user when the file is the problem: more than 5 pages, no pages, not a PDF, password protected, or `That PDF could not be read.` for a file that opens and then defeats one of the two PDF readers. An unknown `agent` also gets a sentence. A request that is put together wrongly gets FastAPI's own answer, where `detail` is a list: **422** when the form has no `file` field or `guard` is not true or false, for example `{"detail": [{"type": "missing", "loc": ["body", "file"], "msg": "Field required", "input": null}]}`. A body that is not a readable multipart form gets **400** with `{"detail": "Invalid multipart data."}` or `{"detail": "Missing boundary in multipart."}`.
 
-**Sandbox (uploads).** With `TWOFACE_SANDBOX=1` (the Docker image sets it; `0` or unset is off), each upload to `POST /api/verify` or `POST /api/agent` is checked in a child process of its own, and the server itself never parses the file. The server kills the child when the resident memory of it and of what it starts passes `TWOFACE_SANDBOX_MB` (default 260), when it takes longer than `TWOFACE_SANDBOX_SECONDS` (default 60), or when its answer grows past 12 MB. A stopped check answers **422** with one of these as `detail`:
+**Sandbox (uploads).** With `TWOFACE_SANDBOX=1` (the Docker image sets it; `0` or unset is off), each upload to `POST /api/verify` or `POST /api/agent` is checked in a child process of its own, and the server itself never parses the file. The server kills the child when the resident memory of it and of what it starts passes `TWOFACE_SANDBOX_MB` (default 300), when it takes longer than `TWOFACE_SANDBOX_SECONDS` (default 60), or when its answer grows past 12 MB. A stopped check answers **422** with one of these as `detail`:
 
 - `Checking that PDF needs more memory than this server gives one file, so it was stopped. The file was not checked.`
 - `Checking that PDF took longer than 60 seconds, so it was stopped. The file was not checked.` (with the limit that is set)
 - `The answer for that PDF grew larger than this server sends, so the check was stopped. The file was not checked.`
 - `The checker stopped unexpectedly on that PDF. The file was not checked.` (it crashed, or something else killed it)
 
-**Some honest files are refused too.** A large progressive JPEG (a 48-megapixel photo peaked at 273 MiB) or a noisy 400 DPI scan can need more than 260 MB, and a page with hundreds of amounts can take longer than 60 seconds. Raise the two settings if the server has the room. These figures are from a Mac; the header below shows what the server you run needs.
+**Some honest files are refused too.** A noisy 400 DPI scan with a text layer peaked at 299 MiB, which is at the limit of 300 MB, and a 48-megapixel progressive JPEG (265 to 273 MiB) is not far below it; a page with hundreds of amounts can take longer than 60 seconds. Raise the two settings if the server has the room. These figures are from a Mac; the header below shows what the server you run needs.
 
 The other 422 messages are the same with the sandbox on or off. An upload that was answered (**200**) after a check in the sandbox also has a response header, `X-TwoFace-Sandbox: peak=159MiB; seconds=1.3`: what it cost on this machine. A value of one of the three settings that the server does not understand, a checker process that cannot run, or a memory limit that is not at least 64 MB above what the child needs to import the checker, stops the start.
 

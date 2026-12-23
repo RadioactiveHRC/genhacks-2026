@@ -113,7 +113,7 @@ def test_off_by_default():
 @pytest.mark.parametrize("value", ["1", "true", "YES", " On "])
 def test_spellings_that_switch_it_on(monkeypatch, value):
     monkeypatch.setenv("TWOFACE_SANDBOX", value)
-    assert sandbox.from_env() == sandbox.Limits(memory_mb=260, seconds=60, answer_bytes=12 * MIB)
+    assert sandbox.from_env() == sandbox.Limits(memory_mb=300, seconds=60, answer_bytes=12 * MIB)
 
 
 @pytest.mark.parametrize("value", ["0", "False", "no", "OFF", ""])
@@ -155,7 +155,7 @@ def test_the_start_runs_one_child_and_health_shows_the_limits(monkeypatch):
     monkeypatch.setenv("TWOFACE_SANDBOX", "1")
     with TestClient(api.app) as started:
         assert calls == ["ping"]
-        assert started.get("/api/health").json()["sandbox"] == {"memory_mb": 260, "seconds": 60}
+        assert started.get("/api/health").json()["sandbox"] == {"memory_mb": 300, "seconds": 60}
     monkeypatch.setenv("TWOFACE_SANDBOX", "0")
     with TestClient(api.app) as started:
         assert started.get("/api/health").json()["sandbox"] is False
@@ -259,7 +259,7 @@ def test_a_picture_that_declares_a_huge_size_is_refused(nothing_left, caplog):
     usage: dict = {}
     with pytest.raises(PDFTooCostly) as refused:
         check(smoke_pdfs.make_jpx_bomb(9_000), usage=usage, started=nothing_left)
-    assert str(refused.value) == sandbox.TOO_MUCH_MEMORY and usage["peak"] > 260 * MIB
+    assert str(refused.value) == sandbox.TOO_MUCH_MEMORY and usage["peak"] > 300 * MIB
     assert "an upload was stopped" in caplog.text
 
 
@@ -333,7 +333,7 @@ def test_only_a_clean_end_with_a_whole_answer_counts(returncode, answer):
 def test_what_a_good_answer_becomes():
     assert sandbox._judge(0, GOOD, sandbox.Limits(), {"peak": 0}) == {"a": 1}
     with pytest.raises(PDFTooCostly):  # the same answer, after a look that saw too much
-        sandbox._judge(0, GOOD, sandbox.Limits(), {"peak": 261 * MIB})
+        sandbox._judge(0, GOOD, sandbox.Limits(), {"peak": 301 * MIB})
     for name in ("SettingError", "NoSuchError", "__class__"):  # not ours to raise by name
         with pytest.raises(TwoFaceError) as refused:
             answer = json.dumps({"ok": False, "error": name, "detail": "x", "peak": 1}).encode()

@@ -44,8 +44,10 @@ ROOT = Path(__file__).resolve().parent.parent
 MIB = 1024 * 1024
 # What one upload gets unless a setting says otherwise. A check of a sample peaks at 160 to
 # 167 MB and takes 1 to 3 s (real engine, on a Mac); the server itself is about 125 MB of a
-# 512 MB container. Some honest files need more than this: see docs/API.md.
-DEFAULT_MB = 260
+# 512 MB container, which leaves about 85 MB for what a kill comes late by. At 260, five
+# honest pages of noise (262 MB on a Mac) were refused more often than not. Some honest files
+# need more than this too: see docs/API.md.
+DEFAULT_MB = 300
 DEFAULT_SECONDS = 60
 MAX_MB = 16 * 1024   # past these a setting is a typing mistake, not a limit
 MAX_SECONDS = 3600
@@ -55,6 +57,7 @@ ANSWER_BYTES = 12 * MIB
 SPARE_MB = 64        # what a check needs on top of the child's imports, at the very least
 WAKE_SECONDS = 0.003  # memory can grow 6 GB a second: 3 ms of that is 18 MB
 PS_SECONDS = 0.1     # where there is no /proc, each look costs a process
+REAP_SECONDS = 0.5   # how long a killed process may take to end before we stop waiting for it
 HEADER = "X-TwoFace-Sandbox"
 COMMAND = "from twoface.sandbox import child_main; child_main()"  # not -m: it would load this module twice
 
@@ -155,6 +158,12 @@ def tree_rss(proc_root: str, pid: int, page_size: int) -> int:
             except (OSError, ValueError):
                 pass
     return total
+
+
+def _lists_children(proc_root: str = "/proc") -> bool:
+    """Does this kernel say which processes a process started? tree_rss follows that list."""
+    me = str(os.getpid())
+    return os.path.exists(os.path.join(proc_root, me, "task", me, "children"))
 
 
 def group_rss(pgid: int) -> int:
@@ -284,6 +293,29 @@ def _end(child: "subprocess.Popen[bytes]") -> None:
         os.killpg(child.pid, signal.SIGKILL)
     child.wait()
     child.stdout.close()
+    _reap_group(child.pid)
+
+
+def _reap_group(group: int) -> None:
+    """Collect what the child had started and left running: a Tesseract, say, when we killed.
+
+    Such a process ends a moment after its parent and is then handed to the first process of
+    the container. In our image that is this server (the shell in CMD replaces itself with
+    uvicorn), and nobody else would ever collect it: one place in the process table held for
+    good, for every upload stopped during OCR. Only this group is asked for, so no other child
+    of the server is touched. Where something else inherits such a process (an init, or launchd
+    on a Mac), none of it is ours, and the first look says so.
+    """
+    until = time.monotonic() + REAP_SECONDS
+    while True:
+        try:
+            if os.waitid(os.P_PGID, group, os.WEXITED | os.WNOHANG) is not None:
+                continue  # collected one; there may be more
+        except OSError:  # ChildProcessError: nothing of ours is (left) in that group
+            return
+        if time.monotonic() > until:
+            return  # still not ended after SIGKILL: do not hold the upload lane for it
+        time.sleep(0.001)
 
 
 def _judge(returncode: int, answer: bytes, limits: Limits, used: dict) -> dict:
@@ -347,6 +379,9 @@ def check_start(limits: Limits) -> None:
     if cost + SPARE_MB > limits.memory_mb:
         raise SettingError(f"TWOFACE_SANDBOX_MB={limits.memory_mb:g} is too low: the checker process uses "
                            f"{cost:.0f} MB before it has seen a file, and needs {SPARE_MB} MB more to check one.")
+    if sys.platform.startswith("linux") and not _lists_children():
+        log.warning("this kernel does not list the processes that a checker starts, so the memory of its "
+                    "Tesseract runs is not counted against TWOFACE_SANDBOX_MB")
 
 
 # --------------------------------------------------------------------------- the child's side
