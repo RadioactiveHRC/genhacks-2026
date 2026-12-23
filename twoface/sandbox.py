@@ -42,8 +42,9 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 MIB = 1024 * 1024
-# What one upload gets unless a setting says otherwise. A check of a sample peaks at about
-# 124 MB and takes about a second; the server itself is the rest of a 512 MB container.
+# What one upload gets unless a setting says otherwise. A check of a sample peaks at 160 to
+# 167 MB and takes 1 to 3 s (real engine, on a Mac); the server itself is about 125 MB of a
+# 512 MB container. Some honest files need more than this: see docs/API.md.
 DEFAULT_MB = 260
 DEFAULT_SECONDS = 60
 MAX_MB = 16 * 1024   # past these a setting is a typing mistake, not a limit

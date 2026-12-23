@@ -46,7 +46,9 @@ Send the same upload again after a few seconds. No other route is counted or tur
 - `The answer for that PDF grew larger than this server sends, so the check was stopped. The file was not checked.`
 - `The checker stopped unexpectedly on that PDF. The file was not checked.` (it crashed, or something else killed it)
 
-The other 422 messages are the same with the sandbox on or off. An upload that was checked in the sandbox also has a response header, `X-TwoFace-Sandbox: peak=159MiB; seconds=1.3`: what it cost on this machine. A value of one of the three settings that the server does not understand, or a memory limit too low for the child to import the checker, stops the start.
+**Some honest files are refused too.** A large progressive JPEG (a 48-megapixel photo peaked at 273 MiB) or a noisy 400 DPI scan can need more than 260 MB, and a page with hundreds of amounts can take longer than 60 seconds. Raise the two settings if the server has the room. These figures are from a Mac; the header below shows what the server you run needs.
+
+The other 422 messages are the same with the sandbox on or off. An upload that was answered (**200**) after a check in the sandbox also has a response header, `X-TwoFace-Sandbox: peak=159MiB; seconds=1.3`: what it cost on this machine. A value of one of the three settings that the server does not understand, a checker process that cannot run, or a memory limit that is not at least 64 MB above what the child needs to import the checker, stops the start.
 
 What it does not do: it limits memory, time and answer size for one upload. It is not a defence against a bug in MuPDF that lets a file run code, because the child runs as the same user with the same environment. A slow file can still keep the one upload lane busy for up to the time limit. The scenario routes are not sandboxed: their PDFs are ours.
 
