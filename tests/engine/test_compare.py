@@ -1,6 +1,7 @@
 """What counts as "the same value" when the text layer is held against the page."""
 
 import io
+import time
 
 import pytest
 from reportlab.pdfbase import pdfmetrics
@@ -9,7 +10,7 @@ from reportlab.pdfgen import canvas
 
 import pdfs
 from twoface import verify_pdf
-from twoface.fields import normalize
+from twoface.fields import classify, normalize
 from twoface.schema import FieldStatus, Verdict
 
 H = 792
@@ -67,3 +68,45 @@ def test_the_same_date_still_agrees(shown, extracted):
     report = verify_pdf(over_picture("Due Date:", shown, extracted))
     assert [f.status for f in report.fields] == [FieldStatus.MATCH, FieldStatus.MATCH]
     assert report.safe_values["due_date"] == extracted and report.verdict == Verdict.PASS
+
+
+# --- masked account numbers --------------------------------------------------
+
+# The page and the text end in the same four digits, but not in the same visible ones.
+ALTERED_MASKS = [("Account Number:", "**773456", "**123456"), ("Deposit Account:", "****887766", "****117766"),
+                 ("Acct:", "XXXX-773456", "XXXX-123456"), ("Account Number:", "••773456", "••123456"),
+                 ("Account Number:", "**73456", "**13456"), ("Bank Account:", "**-773456", "**-123456"),
+                 ("Account Number:", "xx773456", "xx783456"),
+                 # more than six digits left to read, and a mask in groups: these were not read at all
+                 ("Account Number:", "****7773456", "****1233456"),
+                 ("Account Number:", "XXXX-XXXX-773456", "XXXX-XXXX-123456")]
+
+
+@pytest.mark.parametrize("label,shown,extracted", ALTERED_MASKS)
+def test_an_altered_masked_account_is_not_confirmed(label, shown, extracted):
+    report = verify_pdf(over_picture(label, shown, extracted))
+    account = next(f for f in report.fields if f.kind == "account")
+    assert account.status != FieldStatus.MATCH and report.verdict != Verdict.PASS
+    assert extracted not in report.safe_values.values()
+
+
+@pytest.mark.parametrize("label,number", [("Account Number:", "**773456"), ("Deposit Account:", "****887766"),
+                                          ("Acct:", "XXXX-773456"), ("Account:", "****6097"),
+                                          ("Account:", "**56789"), ("Account Number:", "XXXX-XXXX-6097")])
+def test_an_honest_masked_account_still_agrees(label, number):
+    report = verify_pdf(over_picture(label, number, number))
+    account = next(f for f in report.fields if f.kind == "account")
+    assert account.status == FieldStatus.MATCH and report.verdict == Verdict.PASS
+
+
+def test_what_ocr_reads_in_front_of_the_visible_digits_does_not_count():
+    """A mask character read as a digit must not turn an honest number into a mismatch."""
+    assert normalize("account", "4417773456", masked=6) == normalize("account", "**773456", masked=6)
+    assert normalize("account", "116097", masked=4) == normalize("account", "****6097", masked=4)
+
+
+def test_a_long_run_of_mask_characters_is_classified_at_once():
+    """A word of 100,000 "x" must not hang the check (the mask pattern repeats a group)."""
+    start = time.perf_counter()
+    assert classify("x" * 100_000 + "?") is None and classify("xx-" * 30_000 + "?") is None
+    assert time.perf_counter() - start < 5

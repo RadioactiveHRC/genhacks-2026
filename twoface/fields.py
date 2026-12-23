@@ -43,7 +43,9 @@ _AMOUNT_RE = re.compile(
 )
 _DATE_RE = re.compile(r"^(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})$")
 _ACCOUNT_RE = re.compile(r"^\d{6,17}$")
-_MASKED_RE = re.compile(r"^[*xX•]{2,}[\s-]?\d{2,6}$")
+# One or more mask groups ("**", "XXXX-XXXX-"), then the digits that are left to read.
+# Every group but the last must end in a separator: "(?:x{2,})+" would take forever on a long run of x.
+_MASKED_RE = re.compile(r"^(?:[*xX•]{2,}[\s-])*[*xX•]{2,}[\s-]?(\d{2,17})$")
 _ROUTING_HINT = re.compile(r"routing|aba|rtn", re.I)
 _ACCOUNT_HINT = re.compile(r"account|acct|a/c|iban|deposit|beneficiary|payee|bank|routing|aba", re.I)
 _NUMBER_HINT = re.compile(r"invoice\s*(no|num|#)|order|po\b|p\.o|reference|ref\b|ticket|case", re.I)
@@ -73,13 +75,15 @@ def classify(text: str, label: str = "") -> Optional[str]:
     return None
 
 
-def is_masked(text: str) -> bool:
-    return bool(_MASKED_RE.match(clean_for_classification(text).rstrip(".,;")))
+def masked_digits(text: str) -> int:
+    """How many digits a masked number such as "****6097" still shows; 0 if it is not masked."""
+    m = _MASKED_RE.match(clean_for_classification(text).rstrip(".,;"))
+    return len(m.group(1)) if m else 0
 
 
 # --- normalisers (zero tolerance) ---------------------------------------------
 
-def normalize(kind: str, text: str, masked: bool = False) -> str:
+def normalize(kind: str, text: str, masked: int = 0) -> str:
     """Canonical form used to compare agent text with OCR text.
 
     Stray characters are KEPT (never dropped silently) so that a zero-width
@@ -94,8 +98,10 @@ def normalize(kind: str, text: str, masked: bool = False) -> str:
     # account / routing / number: strip only separators and mask characters
     s = re.sub(r"[-.*xX•]", "", s) if masked else re.sub(r"[-.]", "", s)
     if masked:
+        # OCR may read mask characters as digits, so only the end of its reading counts: as many
+        # digits as the text shows (never under 4). Fewer would confirm an altered number.
         digits = re.sub(r"\D", "", s)
-        return digits[-4:] if s == digits else s
+        return digits[-max(4, masked):] if s == digits else s
     return s
 
 
@@ -186,7 +192,7 @@ class Candidate:
     kind: str
     label: str
     name: str
-    masked: bool
+    masked: int  # masked_digits() of the agent's text; 0 for a number shown whole
     label_bbox: Optional[Box]  # last word of the label (for label-anchored recovery)
 
     @property
@@ -293,7 +299,7 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
             continue
         counters[kind] = counters.get(kind, 0) + 1
         name = snake_case(label) or f"{kind}_{counters[kind]}"
-        out.append(Candidate(tok, kind, label, name, is_masked(tok.agent_text), label_bbox))
+        out.append(Candidate(tok, kind, label, name, masked_digits(tok.agent_text), label_bbox))
     return out
 
 
