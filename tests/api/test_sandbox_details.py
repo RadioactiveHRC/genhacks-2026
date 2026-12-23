@@ -9,7 +9,7 @@ import pytest
 
 from tests.api.test_sandbox import MIB, _settings, check, inside_child, nothing_left, sample  # noqa: F401 - fixtures
 from twoface import sandbox
-from twoface.errors import PDFTooCostly
+from twoface.errors import PDFTooCostly, SettingError
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "waitid"), reason="the sandbox needs os.waitid")
 
@@ -100,3 +100,23 @@ def test_no_temporary_file_of_an_upload_is_left(inside_child, nothing_left, monk
         check(sample(), started=nothing_left)
     assert os.path.basename(inside_child.mark.read_text()).startswith("tess_")  # it was written,
     assert os.listdir(box) == []  # and it is gone
+
+
+# --------------------------------------------------------------------------- answers and endings
+
+
+@pytest.mark.parametrize("peak", [-1, 2**62, 10**400], ids=["below 0", "2**62", "10**400"])
+def test_a_peak_that_no_computer_has_is_not_an_answer(peak):
+    answer = b'{"ok": true, "result": {}, "peak": %d}' % peak
+    with pytest.raises(PDFTooCostly) as refused:
+        sandbox._judge(0, answer, sandbox.Limits(), {"peak": 0})
+    assert str(refused.value) == sandbox.DIED
+
+
+@pytest.mark.parametrize("code, status", [("import sys; sys.exit(3)", "3"),
+                                          ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", "-9")])
+def test_a_checker_that_dies_at_the_start_says_so_and_blames_no_setting(monkeypatch, code, status):
+    monkeypatch.setattr(sandbox, "COMMAND", code)
+    with pytest.raises(SettingError, match=rf"stopped before it saw a file \(exit status {status};") as refused:
+        sandbox.check_start(sandbox.Limits())
+    assert "TWOFACE_SANDBOX_SECONDS" not in str(refused.value)

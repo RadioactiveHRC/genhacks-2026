@@ -192,7 +192,8 @@ def run(job: str, pdf: bytes, limits: Limits, *, usage: Optional[dict] = None,
 
     Raises the TwoFaceError the child reports, PDFTooCostly when the child passed a limit or
     stopped without an answer, and SandboxError for a bug of ours. `usage` is filled with
-    "peak" (bytes, the larger of what we measured and what the child says) and "seconds".
+    "peak" (bytes, the larger of what we measured and what the child says), "seconds" and, once
+    the child has ended, "status" (its exit status; below 0 it is the signal that killed it).
     `started` is told the child's pid. Works in the calling thread. Whatever happens, no
     process, zombie, open file or temporary file is left behind. That promise starts once the
     child object exists: a KeyboardInterrupt inside Popen itself can leave a process (a signal
@@ -225,7 +226,7 @@ def run(job: str, pdf: bytes, limits: Limits, *, usage: Optional[dict] = None,
                 answer = _watch(child, limits, begun, used)
             finally:
                 _end(child)
-                used["seconds"] = time.monotonic() - begun
+                used.update(seconds=time.monotonic() - begun, status=child.returncode)
             return _judge(child.returncode, answer, limits, used)
         except PDFTooCostly as exc:
             log.warning("an upload was stopped after %.1f s at %.0f MiB: %s",
@@ -311,8 +312,8 @@ def _read_reply(answer: bytes) -> Optional[dict]:
         reply = json.loads(answer)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(reply, dict) or type(reply.get("peak")) is not int:
-        return None
+    if not isinstance(reply, dict) or type(reply.get("peak")) is not int or not 0 <= reply["peak"] < 2**62:
+        return None  # (a peak that no computer has: below 0, or too big to make a float of)
     if reply.get("ok") is True:
         return reply if isinstance(reply.get("result"), dict) else None
     if reply.get("ok") is not False or "error" not in reply:
@@ -334,6 +335,9 @@ def check_start(limits: Limits) -> None:
     try:
         run("ping", b"", replace(limits, memory_mb=MAX_MB), usage=used)  # measured here, judged below
     except PDFTooCostly as exc:
+        if str(exc) == DIED:  # a failed import, say, or the kernel's OOM killer: no limit of ours
+            raise SettingError(f"TWOFACE_SANDBOX is on, but its checker process stopped before it saw a file "
+                               f"(exit status {used['status']}; below 0 it is the signal that killed it).") from exc
         raise SettingError(f"TWOFACE_SANDBOX is on with TWOFACE_SANDBOX_SECONDS={limits.seconds:g}, "
                            f"and its checker process could not even start: {exc}") from exc
     except Exception as exc:
