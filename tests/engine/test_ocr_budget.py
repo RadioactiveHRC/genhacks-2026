@@ -10,6 +10,7 @@ from twoface import verify_pdf
 from twoface.layer2_numeric_ocr import NOT_CHECKED, OcrBudget, OcrBudgetSpent
 from twoface.render import MAX_CROP_PIXELS
 from twoface.schema import FieldStatus, Verdict
+from twoface.wrapper import NO_VISIBLE_VALUE, safe_text
 
 
 def rows(n: int, pages: int = 1, size: float = 11.0, label: str = "Line") -> bytes:
@@ -260,3 +261,16 @@ def test_what_counts_as_the_time_limit():
     assert layer2._timed_out(RuntimeError("Tesseract process timeout"))
     assert not layer2._timed_out(RuntimeError("no such file"))
     assert not layer2._timed_out(pytesseract.TesseractError(1, "Tesseract process timeout"))
+
+
+def test_a_number_nobody_compared_is_not_handed_on_as_a_safe_value(monkeypatch):
+    """safe_values is what an agent may act on. A number the limit did not reach was never
+    compared with the page, so the text layer's value must not appear there under its name."""
+    monkeypatch.setattr(layer2, "MAX_OCR_RUNS", 2)
+    report = verify_pdf(rows(6))
+    unchecked = [f for f in report.fields if f.evidence == [NOT_CHECKED]]
+    assert len(unchecked) == 4
+    assert all(f.name not in report.safe_values for f in unchecked)
+    assert all(f.agent_reads not in report.safe_values.values() for f in unchecked)
+    text = safe_text(report)
+    assert text.count(NO_VISIBLE_VALUE) == 4 and "$1,006.00" not in text
