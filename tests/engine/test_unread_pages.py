@@ -235,6 +235,18 @@ def test_an_encoding_written_with_an_object_that_cannot_be_loaded(encoding, numb
     assert_not_passed(break_header(encoded(encoding), number))
 
 
+@pytest.mark.parametrize("font", [
+    b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences 6 0 R>>>>",
+    b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/DescendantFonts 6 0 R>>",
+], ids=["differences", "descendants"])
+def test_an_array_in_a_font_has_a_limit(monkeypatch, font):
+    """Reading an array costs memory for each entry, so what is past the limit is not read."""
+    data = pdfs.raw_pdf(font=font, extra={6: b"[" + b"57 " * 20 + b"]"})
+    assert verify_pdf(data).verdict == Verdict.PASS
+    monkeypatch.setattr(page_reading, "MAX_FONT_ENTRIES", 19)
+    assert_not_passed(data)
+
+
 def test_a_page_mupdf_gives_up_on():
     """After 100 syntax errors MuPDF ignores the rest of the stream, which decodes perfectly."""
     data = pdfs.raw_pdf(b"zz " * 300 + pdfs.RAW_TEXT)

@@ -27,6 +27,9 @@ from .render import is_mupdf_error
 # thousandfold, and a form that nothing draws is decoded here and nowhere else.
 MAX_DECODED_BYTES = 256 * 1024 * 1024
 MAX_PAGE_TREE_NODES = 10_000  # entries; a document of 5 pages has a handful
+# Entries of the arrays inside fonts, over one document: a real encoding has a few hundred. Each
+# one read costs time and memory, and many fonts can share one huge array.
+MAX_FONT_ENTRIES = 100_000
 
 # MuPDF's warnings are the only sign that it gave up on the rest of a content stream: after too
 # many syntax errors, or after a picture written inline whose length took it past the text.
@@ -73,6 +76,7 @@ class PageReading:
         self._pdf = mupdf.pdf_document_from_fz_document(doc.this)
         self._decoded: dict[int, bool] = {}
         self._left = MAX_DECODED_BYTES
+        self._entries_left = MAX_FONT_ENTRIES
 
     def start(self) -> None:
         """Call before a page's text is read: forget the warnings of everything before it."""
@@ -193,6 +197,14 @@ class PageReading:
                 todo.append(mupdf.pdf_dict_gets(xobject, "Resources"))
         return True
 
+    def _entries(self, array: "mupdf.PdfObj") -> "list[mupdf.PdfObj] | None":
+        """The entries of an array inside a font; None when the document has more than is read."""
+        length = mupdf.pdf_array_len(array)  # 0 for what is not an array
+        self._entries_left -= length
+        if self._entries_left < 0:
+            return None
+        return [mupdf.pdf_array_get(array, i) for i in range(length)]
+
     def _fonts(self, fonts: "mupdf.PdfObj") -> bool:
         """MuPDF does not say when it cannot load part of a font. It drops or garbles the text,
         or draws it with a stand-in font, which shows what the text layer says and not what the
@@ -208,9 +220,9 @@ class PageReading:
             encoding = mupdf.pdf_dict_gets(font, "Encoding")
             differences = mupdf.pdf_dict_gets(encoding, "Differences")
             # What an encoding is written with: without it, codes are drawn as other characters.
-            if any(map(_gone, [mupdf.pdf_dict_gets(encoding, "BaseEncoding"), differences,
-                               *(mupdf.pdf_array_get(differences, i)
-                                 for i in range(mupdf.pdf_array_len(differences)))])):
+            names = self._entries(differences)
+            if names is None or any(map(_gone, [mupdf.pdf_dict_gets(encoding, "BaseEncoding"),
+                                                differences, *names])):
                 return False
             for key in _FONT_PARTS:
                 part = mupdf.pdf_dict_gets(font, key)
@@ -218,8 +230,10 @@ class PageReading:
                     return False
                 if mupdf.pdf_is_stream(part) and not self._decodes(mupdf.pdf_to_num(part)):
                     return False
-            descendants = mupdf.pdf_dict_gets(font, "DescendantFonts")
-            todo += [mupdf.pdf_array_get(descendants, i) for i in range(mupdf.pdf_array_len(descendants))]
+            descendants = self._entries(mupdf.pdf_dict_gets(font, "DescendantFonts"))
+            if descendants is None:
+                return False
+            todo += descendants
             descriptor = mupdf.pdf_dict_gets(font, "FontDescriptor")
             if mupdf.pdf_is_dict(descriptor):
                 todo.append(descriptor)
