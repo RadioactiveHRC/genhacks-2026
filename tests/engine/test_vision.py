@@ -1,7 +1,9 @@
+import time
 from pathlib import Path
 
 import httpx
 import pytest
+from reportlab.pdfbase import pdfmetrics
 
 import pdfs
 from mcp_server import server
@@ -185,3 +187,38 @@ def test_a_vision_model_that_does_not_help_leaves_the_block(monkeypatch, tmp_pat
     assert with_it.verdict.value == "BLOCK"
     f = next(f for f in with_it.fields if f.status.value == "MISMATCH")
     assert f.decided_by == "fallback" and f.evidence[-1] == NO_HELP
+
+
+def test_a_provider_that_hangs_is_asked_once_per_document(monkeypatch, tmp_path):
+    """Every disputed number used to wait out the timeout again: three of them take the 60 s an
+    upload has in the sandbox, and then there is no verdict at all."""
+    pdfs.build_remap(tmp_path)
+    font = next(n for n in reversed(pdfmetrics.getRegisteredFontNames()) if n.startswith("RemapDejaVu"))
+
+    def three_disputed(c, x, base):
+        for label, y in (("Net Pay:", 300), ("Gross Pay:", 270)):
+            c.setFont("Helvetica", 12)
+            c.drawString(72, y, label)
+            c.setFont(font, 12)
+            c.drawString(x, y, "$9,400.00")
+        c.drawString(x, base, "$9,400.00")
+
+    pdf = pdfs.build(three_disputed)
+    without = verify_pdf(pdf)
+    setup(monkeypatch, tmp_path / "cache", "openai", {})
+    monkeypatch.setattr(v, "TIMEOUT", 0.05)
+    asked = []
+
+    def hang(url, **kwargs):
+        asked.append(url)
+        time.sleep(0.06)
+        raise httpx.ReadTimeout("no answer")
+
+    monkeypatch.setattr(httpx, "post", hang)
+    for checks in (1, 2):  # the next document asks again: the provider may be back
+        with_it = verify_pdf(pdf)
+        assert len(asked) == checks
+        assert (with_it.verdict, with_it.safe_values) == (without.verdict, without.safe_values)
+    disputed = [f for f in with_it.fields if f.status.value == "MISMATCH"]
+    assert with_it.verdict.value == "BLOCK" and len(disputed) == 3
+    assert all(f.evidence[-1] == NO_HELP for f in disputed)

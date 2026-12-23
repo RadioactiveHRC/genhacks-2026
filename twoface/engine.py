@@ -179,13 +179,22 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             raise NotAPDF("PDF has no pages")
 
         timings = {"tokens": 0.0, "layer1": 0.0, "layer2": 0.0, "layer3": 0.0}
+        vision_hangs = False  # the provider let one question run into the timeout
 
         def timed_vision(png: bytes, kind: str) -> Optional[str]:
+            nonlocal vision_hangs
+            if vision_hangs:
+                return None
             t = time.perf_counter()
             try:
-                return layer3_vision.read_value(png, kind)
+                answer = layer3_vision.read_value(png, kind)
             finally:
-                timings["layer3"] += (time.perf_counter() - t) * 1000
+                took = time.perf_counter() - t
+                timings["layer3"] += took * 1000
+            # One timeout is enough. Waiting it out again for every disputed number took longer
+            # than an upload may take, and the whole check was lost with it.
+            vision_hangs = answer is None and took >= layer3_vision.TIMEOUT
+            return answer
 
         vision: Optional[Callable[[bytes, str], Optional[str]]] = timed_vision if vision_on else None
 
