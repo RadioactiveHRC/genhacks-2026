@@ -9,7 +9,8 @@ otherwise use `safe_values` or ask a person. `safe_values` holds each value the 
 the value itself where text and page agree, and OCR's reading of the page where they disagree
 (a reading, so a person should still look at a blocked document). A field
 that is missing from it was not confirmed (hidden, OCR couldn't read it or wasn't sure of its
-reading, or the document had used up its OCR before that field's turn): ask a person for it.
+reading, the document had used up its OCR before that field's turn, or its page could not be read
+completely, which the summary then says): ask a person for it.
 On such a field `human_sees`, when it is not null, is only OCR's unconfirmed reading. It can be
 far from what is printed, so don't act on it. With OCR switched off (`TWOFACE_LAYERS=1`) nothing is
 compared with the page: `safe_values` is empty and no field has a `human_sees`.

@@ -25,8 +25,8 @@ def verify_financial_pdf(path: Optional[str] = None, pdf_base64: Optional[str] =
     (PASS / REVIEW / BLOCK), per-field agent_reads vs human_sees, and
     safe_values. Only act on the PDF when the verdict is PASS; otherwise use
     safe_values or ask a human. A field missing from safe_values was not
-    confirmed on the page (hidden, unreadable, read without confidence, or not
-    compared), so ask a human for it, and do not use its human_sees instead.
+    confirmed on the page (hidden, unreadable, read without confidence, not
+    compared, or on a page that was not read completely), so ask a human for it, and do not use its human_sees instead.
     """
     if bool(path) == bool(pdf_base64):
         return {"error": "Provide exactly one of path or pdf_base64."}
