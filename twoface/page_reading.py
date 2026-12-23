@@ -117,26 +117,26 @@ class PageReading:
         todo = [(mupdf.pdf_dict_gets(root, "Pages"), False)]
         inside: set[int] = set()  # the nodes above the current one: a tree that loops stops there
         entries: list["mupdf.PdfObj | None"] = []
-        met = 0
+        listed = 1  # /Kids entries met so far, counted before they are queued
         while todo:
             node, leaving = todo.pop()
             number = mupdf.pdf_to_num(node)
             if leaving:
                 inside.discard(number)
                 continue
-            met += 1
-            if met > MAX_PAGE_TREE_NODES:
-                return None
             kind = mupdf.pdf_to_name(mupdf.pdf_dict_gets(node, "Type"))
             kids = mupdf.pdf_dict_gets(node, "Kids")
             if kind != "Page" and mupdf.pdf_is_array(kids):  # a /Page is a page, whatever it lists
                 if number in inside:
                     continue
+                length = mupdf.pdf_array_len(kids)
+                listed += length
+                if listed > MAX_PAGE_TREE_NODES:  # many nodes can share one huge array
+                    return None
                 if number:
                     inside.add(number)
                     todo.append((node, True))
-                todo += [(mupdf.pdf_array_get(kids, i), False)
-                         for i in reversed(range(mupdf.pdf_array_len(kids)))]
+                todo += [(mupdf.pdf_array_get(kids, i), False) for i in reversed(range(length))]
             elif kind != "Pages":
                 entries.append(None if kind != "Page" and _gone(kids) else node)
             elif kids.m_internal and (mupdf.pdf_is_indirect(kids) or not mupdf.pdf_is_null(kids)):

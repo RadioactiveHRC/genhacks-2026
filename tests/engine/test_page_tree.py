@@ -149,6 +149,17 @@ def test_a_page_tree_too_big_to_walk_is_not_called_read(monkeypatch):
     assert_not_passed(two_pages(), page=3)
 
 
+def test_a_huge_array_is_not_queued_before_it_is_counted(monkeypatch):
+    """Nested nodes can share one array, so queueing first could cost far more than the file."""
+    fetched = []
+    real = page_reading.mupdf.pdf_array_get
+    monkeypatch.setattr(page_reading.mupdf, "pdf_array_get", lambda a, i: fetched.append(i) or real(a, i))
+    monkeypatch.setattr(page_reading, "MAX_PAGE_TREE_NODES", 50)
+    data = tree(b"[3 0 R 8 0 R]", 1, {8: node(b"[" + b"6 0 R " * 1000 + b"]", 0)}, parent=8)
+    assert_not_passed(data, page=2)
+    assert len(fetched) < 50
+
+
 def test_a_tree_mupdf_cannot_look_pages_up_in(monkeypatch):
     def give_up(*args):
         raise pymupdf.mupdf.FzErrorFormat("cannot find page in page tree")
