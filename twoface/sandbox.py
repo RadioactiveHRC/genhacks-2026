@@ -369,13 +369,18 @@ def _give_way() -> None:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core files
 
 
-def _own_peak() -> int:
-    """This process's largest resident memory, in bytes: getrusage counts it in kilobytes on
-    Linux and in bytes on macOS.
+def _own_peak(status: str = "/proc/self/status") -> int:
+    """This process's own largest resident memory, in bytes.
 
-    Known to be too high on Linux, where the figure is kept across exec (getrusage(2)): it can
-    then include the peak of the server that started this process.
+    Not getrusage on Linux: that figure is kept across exec (getrusage(2)), so it includes the
+    peak of the server that started us, and a server that once passed the limit would refuse
+    every upload after that. VmHWM belongs to the memory that exec made new. Where it cannot be
+    read we fall back to getrusage, which is never too low.
     """
+    if sys.platform.startswith("linux"):
+        with suppress(OSError, ValueError, IndexError, StopIteration):
+            with open(status, "rb") as fh:  # in kB
+                return next(int(line.split()[1]) * 1024 for line in fh if line.startswith(b"VmHWM:"))
     import resource
 
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
