@@ -216,7 +216,7 @@ select { font: inherit; color: inherit; min-height: 48px; padding: 0 var(--s-4);
 .scan-sheet { display: flex; flex-direction: column; gap: 14px; padding: var(--s-5); background: var(--paper); } .scan-sheet i { height: 6px; border-radius: 3px; background: var(--paper-line); } .scan-sheet i:nth-child(3n + 2) { width: 72%; } .scan-sheet i:last-child { width: 48%; height: 14px; margin: auto 0 0 auto; background: #cdbf9f; }
 .scan-sheet + .scan-sheet { background: var(--machine); } .scan-sheet + .scan-sheet i { background: var(--machine-line); } .scan-sheet + .scan-sheet i:last-child { background: #4b4b57; }
 .scan-beam { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--red); }
-.scan-layers { list-style: none; display: grid; gap: var(--s-5); } .scan-layers b { color: var(--red-text); font-size: var(--t-15); } .scan-layers h3 { margin: 2px 0; } .scan-layers p { color: var(--muted); font-size: var(--t-15); }
+.scan-layers { list-style: none; display: grid; gap: var(--s-5); } .scan-layers b { color: var(--red-text); font-size: var(--t-15); } .scan-layers b::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: var(--s-2); border-radius: 50%; background: currentColor; vertical-align: 1px; } .scan-layers h3 { margin: 2px 0; } .scan-layers p { color: var(--muted); font-size: var(--t-15); }
 
 /* ---------- smaller screens ---------- */
 @media (max-width: 1023px) {
@@ -250,5 +250,7 @@ select { font: inherit; color: inherit; min-height: 48px; padding: 0 var(--s-4);
   .quote { padding-left: var(--s-4); } .story { font-size: var(--t-17); }
   .code-bar { flex-direction: column; align-items: stretch; } .code-bar .segmented { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); } .code-bar .segmented button { padding: 0; font-size: var(--t-13); letter-spacing: -.05em; } .code pre { padding: var(--s-5); font-size: var(--t-13); }
 }
+/* The narrowest phones: the big total stays on its sheet, and a long tab label takes two lines. */
+@media (max-width: 359px) { .sheet-total dd { font-size: 18px; } .code-bar .segmented button { white-space: normal; line-height: 1.1; } }
 /* Fingers need 44px. */
 @media (pointer: coarse) { .segmented button, .copy, .text-link, summary, .fields tbody th button { min-height: 44px; } a.text-link { display: inline-flex; align-items: center; } }

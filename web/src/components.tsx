@@ -107,6 +107,7 @@ export function SplitView({ data, selected, onSelect }: { data: VerifyResponse; 
   );
   const bad = useMemo(() => report.fields.filter(isBad).map((f) => f.id), [report]);
   const [face, setFace] = useState<"page" | "text">("page"); // phones show one face at a time
+  const [switched, setSwitched] = useState(false);
   const faces = useRef<HTMLDivElement>(null);
   const [lines, setLines] = useState<{ id: string; d: string; x: number; y: number }[]>([]);
 
@@ -135,8 +136,8 @@ export function SplitView({ data, selected, onSelect }: { data: VerifyResponse; 
 
   return (
     <section>
-      <div className="face-switch"><Segmented options={[["page", "What you see"], ["text", "What your AI reads"]]} value={face} onChange={setFace} /></div>
-      <div className={`faces show-${face}`} ref={faces} 
+      <div className="face-switch"><Segmented options={[["page", "What you see"], ["text", "What your AI reads"]]} value={face} onChange={(f) => { setFace(f); setSwitched(true); }} /></div>
+      <div className={`faces show-${face} ${switched ? "switched" : ""}`} ref={faces}
         onAnimationEnd={(e) => { if ((e.target as Element).classList.contains("face")) measure(); /* they slid in: the ends moved */ }}>
         <div className="face face-page">
           <h3><Icon name="eye" /> What you see</h3>

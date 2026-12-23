@@ -12,7 +12,7 @@
 .reveal.waiting { opacity: 0; transform: translateY(var(--move-m)); transition: none; }
 .swap { animation: rise-s var(--base) var(--ease) backwards; }
 .count { position: relative; display: inline-block; white-space: nowrap; } .count-live { position: absolute; left: 0; top: 0; }
-.count.running .count-final { opacity: 0; }
+.count.running .count-final { opacity: 0; } .proof .count-live { left: auto; right: 0; } /* "96.2%" is wider than "100%": grow away from the label */
 .actions .text-link span, .links circle { transition: transform var(--fast) var(--ease); }
 .actions .text-link span { display: inline-block; } .actions .text-link:hover span { transform: translateX(3px); }
 
@@ -32,7 +32,7 @@
 .error { animation: rise-s var(--base) var(--ease) backwards; }
 .analyzing { animation: fade var(--base) var(--ease) backwards; }
 .scan-beam { animation: scan var(--loop) ease-in-out infinite alternate; }
-.scan-layers li { animation: listen var(--loop) calc(var(--i) * var(--base)) ease-in-out infinite alternate; }
+.scan-layers b::before { animation: listen var(--loop) calc(var(--i) * var(--base)) ease-in-out infinite alternate; }
 .spinner { animation: spin calc(var(--loop) / 2) linear infinite; }
 .sk-line { animation: listen calc(var(--loop) / 2) ease-in-out infinite alternate; }
 
@@ -49,6 +49,8 @@
 /* The two faces come apart, the page's boxes light up, then each changed value is wired to its twin. */
 .fresh .face-page { animation: from-right var(--slow) var(--stagger) var(--ease) backwards; } .fresh .face-text { animation: from-left var(--slow) var(--stagger) var(--ease) backwards; }
 .fresh .box { animation: fade var(--base) calc(var(--slow) + var(--i) * var(--stagger) / 2) var(--ease) backwards; }
+/* A phone hides one face at a time, and showing it again would replay the wait: once is enough. */
+.fresh .switched .box { animation: none; }
 .fresh .links path { animation: draw var(--slow) calc(var(--count) + var(--i) * var(--fast)) var(--ease) backwards; }
 .fresh .links circle { transform-box: fill-box; transform-origin: center; animation: pop var(--base) calc(var(--count) + var(--base) + var(--i) * var(--fast)) var(--land) backwards; }
 .fresh .reveal:not(.waiting) .fields tbody tr { animation: rise-s var(--base) calc(min(var(--i), 8) * var(--stagger)) var(--ease) backwards; }
@@ -95,7 +97,7 @@
 @keyframes arrow-in { from { opacity: 0; transform: translate(-50%, -50%) scale(.4); } }
 @keyframes put-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(.4); } }
 @keyframes scan { from { transform: none; } to { transform: translateY(var(--scan-h)); } }
-@keyframes listen { from { opacity: 1; } to { opacity: .6; } }
+@keyframes listen { from { opacity: 1; } to { opacity: .25; } } /* never on text: it would be too faint to read */
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* On phones the connecting lines run down the page. */
