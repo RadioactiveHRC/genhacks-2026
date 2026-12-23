@@ -17,8 +17,10 @@ Policy:
   could not confirm is listed in the report but does not change the verdict:
   one unreadable line item is normal in real documents. The summary counts
   such fields, and says so when Layer 1 flagged one of them. Which fields are
-  minor is read from their labels (is_critical). That is a judgement about
-  typical documents, not a promise about which numbers an agent uses.
+  minor is read from their labels and from what Layer 1 saw (is_critical): a
+  number that was deliberately hidden is not minor whatever its label says.
+  That is a judgement about typical documents, not a promise about which
+  numbers an agent uses.
 
 safe_values holds a field only when OCR read its value on the page with the
 confidence its status needs: MATCH (text and pixels agree) and MISMATCH
@@ -34,6 +36,7 @@ act on. With OCR switched off nothing is compared, so nothing is confirmed.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED
 from .schema import FieldResult, FieldStatus, Finding, Verdict
@@ -42,23 +45,38 @@ _CRITICAL_LABEL = re.compile(
     r"total|due|balance|net|gross|pay|amount|payment|remit|deposit|account|acct|routing|aba|iban|owed|sum",
     re.I,
 )
+# What Layer 1 finds when text was kept off the page on purpose. Not invisible_text: every word of
+# a searchable scan's OCR layer has it, and an honest scan has line items that OCR cannot read.
+_HIDING = frozenset({"transparent_text", "low_contrast_text", "tiny_text", "offpage_text", "clipped_text",
+                     "hidden_layer", "covered_text"})
+# Words no field label ends on. A lower-case label that stops on one was cut out of a sentence
+# ("if the balance falls below", "is the greater of").
+_ENDS_MID_SENTENCE = re.compile(r"(?<![a-z])(?:a|an|and|above|below|of|or|over|than|the|under)\W*$")
 
 
 def is_critical(f: FieldResult) -> bool:
-    """Fields an AI agent typically acts on (pays, approves, transfers to).
+    """Fields an AI agent typically acts on (pays, approves, transfers to). Asked only about
+    fields the page did not confirm.
 
-    Bank accounts and routing numbers always count. Money counts when its printed
-    label says total / due / balance / net pay etc. Dates never do, and neither
-    does a sentence fragment from fine print ("if the balance falls below"),
-    which starts with a lower-case word, unlike a real field label.
+    Bank accounts and routing numbers always count, dates never. Money counts when its printed
+    label says total / due / balance / net pay etc., in any case of letters, unless the label is
+    a sentence fragment from fine print. The label comes from the text layer, which whoever
+    made the file wrote, so it cannot make a number minor that Layer 1 saw being hidden, and
+    a number Layer 1 flagged that has no label at all counts too.
     """
     if f.kind in ("account", "routing"):
         return True
-    if f.kind != "amount" or not f.label:
+    if f.kind == "date":
         return False
-    if f.label[0].islower():
+    if _HIDING.intersection(f.techniques) or (f.techniques and not f.label):
+        return True
+    if f.kind != "amount":
         return False
-    return bool(_CRITICAL_LABEL.search(f.label))
+    # An invisible character inside "total" must not stop the word from being found.
+    label = "".join(c for c in unicodedata.normalize("NFKC", f.label) if unicodedata.category(c) != "Cf")
+    if label[:1].islower() and _ENDS_MID_SENTENCE.search(label):
+        return False
+    return bool(_CRITICAL_LABEL.search(label))
 
 
 def not_compared(f: FieldResult) -> bool:
