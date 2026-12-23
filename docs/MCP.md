@@ -43,3 +43,10 @@ The tool returns, abbreviated:
  "safe_values": {"total_due": "$4,200.00"}}
 ```
 Errors (bad path, not a PDF, too large) come back as `{"error": "..."}`.
+
+Two calls at once take turns: the engine checks one document at a time (PyMuPDF is not
+thread-safe, and two documents at once do not fit in 512 MB).
+
+A wrong setting stops the server when it starts: a `TWOFACE_LAYERS` it does not understand, or
+OCR switched on with no `tesseract` program on `PATH`. The reason is on stderr, which an MCP
+client shows in its server log. Started anyway, every call would fail one by one.
