@@ -242,6 +242,47 @@ def test_a_waiting_upload_that_the_server_cancels_does_not_keep_the_turn(monkeyp
     _empty()
 
 
+def test_turns_are_given_in_the_order_of_arrival():
+    async def scenario():
+        queue, served = gate.UploadQueue(3), []
+        assert queue.try_turn()
+
+        async def wait(name: str) -> None:
+            await queue.turn()
+            served.append(name)
+            queue.give_turn_back()
+
+        waiting = [asyncio.ensure_future(wait(name)) for name in ("first", "second", "third")]
+        await _until(lambda: len(queue._waiting) == 3)
+        queue.give_turn_back()
+        await asyncio.gather(*waiting)
+        assert served == ["first", "second", "third"]
+        assert queue.try_turn()  # free again
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("granted", [False, True], ids=["grant still on its way", "grant delivered"])
+def test_a_turn_given_to_a_waiter_that_is_being_cancelled_is_passed_on(granted):
+    """The turn and the hang-up can come in the same instant. A turn lost here would never
+    come back, and no upload would be checked again until a restart."""
+    async def scenario():
+        queue = gate.UploadQueue(3)
+        assert queue.try_turn()
+        leaver = asyncio.ensure_future(queue.turn())
+        await _until(lambda: len(queue._waiting) == 1)
+        future = queue._waiting[0][1]
+        queue.give_turn_back()  # to the leaver
+        if granted:
+            gate._grant(future)
+        leaver.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await leaver
+        assert queue.try_turn()
+
+    asyncio.run(scenario())
+
+
 def test_the_documented_limits_are_the_real_ones():
     api_md = (Path(__file__).resolve().parents[2] / "docs" / "API.md").read_text()
     for words in (f"{gate.MAX_UPLOADS_ARRIVING} uploads may be arriving",
