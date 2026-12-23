@@ -176,6 +176,35 @@ def test_a_page_tree_too_big_to_walk_is_not_called_read(monkeypatch):
     assert_not_passed(two_pages(), page=3)
 
 
+def composite_font_page() -> tuple[bytes, dict[str, int]]:
+    """"Total Due: $9,000.00" in an embedded composite (Type0) font, and the objects it is made of."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Total Due: $9,000.00", fontname="F0", fontfile=str(pdfs.FONT))
+    data = doc.tobytes(deflate=True, no_new_id=True)
+    doc.close()
+    with pymupdf.open(stream=data, filetype="pdf") as made:
+        font = made[0].get_fonts()[0][0]
+        number = lambda key: int(made.xref_get_key(font, key)[1].strip("[]").split()[0])
+        return data, {"font": font, "character map": number("ToUnicode"), "descendant": number("DescendantFonts")}
+
+
+@pytest.mark.parametrize("part", ["font", "character map", "descendant"])
+def test_a_font_that_cannot_be_loaded(part):
+    """MuPDF drops or garbles the text, and pypdf still reads it."""
+    data, objects = composite_font_page()
+    assert verify_pdf(data).verdict == Verdict.PASS
+    broken = break_header(data, objects[part])
+    assert "$9,000.00" in extract_text(broken)[0]
+    assert_not_passed(broken)
+
+
+def test_a_damaged_character_map():
+    data, objects = composite_font_page()
+    at = data.index(b"stream", data.index(b"\n%d 0 obj" % objects["character map"])) + 20
+    assert_not_passed(data[:at] + b"!!~~!!zz" + data[at + 8:])
+
+
 @pytest.mark.parametrize("data", [
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 10>>"),
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 99>>"),

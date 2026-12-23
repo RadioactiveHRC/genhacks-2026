@@ -10,6 +10,7 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
 * MuPDF says it gave up on the rest of a content stream;
+* a font it names lacks a part that turns its codes into characters;
 * the file holds more pages than it says it has, so MuPDF never loads the others.
 """
 
@@ -55,7 +56,7 @@ class PageReading:
             return False
         try:
             obj = mupdf.pdf_lookup_page_obj(self._pdf, page.number)
-            return bool(mupdf.pdf_is_dict(obj)) and self._contents(obj) and self._xobjects(obj)
+            return bool(mupdf.pdf_is_dict(obj)) and self._contents(obj) and self._resources(obj)
         except Exception as exc:
             if is_mupdf_error(exc):  # MuPDF gives up on a broken object the first time it meets it
                 return False
@@ -92,16 +93,17 @@ class PageReading:
             entries = [contents]
         return all(mupdf.pdf_is_stream(e) and self._decodes(mupdf.pdf_to_num(e)) for e in entries)
 
-    def _xobjects(self, page_obj: "mupdf.PdfObj") -> bool:
-        """The page's XObjects, and theirs: a form is a content stream of its own, with text."""
+    def _resources(self, page_obj: "mupdf.PdfObj") -> bool:
+        """The page's fonts and XObjects, and those of its forms: a form is a content stream of
+        its own, with text."""
         todo = [mupdf.pdf_dict_get_inheritable(page_obj, pymupdf.PDF_NAME("Resources"))]
         seen: set[int] = set()
         while todo:
             resources = todo.pop()
             xobjects = mupdf.pdf_dict_gets(resources, "XObject")
-            if _lost(resources) or _lost(xobjects):
+            if _lost(resources) or _lost(xobjects) or not self._fonts(resources):
                 return False
-            # One dictionary shared by many forms is walked once.
+            # XObjects that many forms share are walked once.
             shared = mupdf.pdf_to_num(xobjects) or mupdf.pdf_to_num(resources)
             if shared:
                 if shared in seen:
@@ -121,6 +123,27 @@ class PageReading:
                     if not self._decodes(number):
                         return False
                     todo.append(mupdf.pdf_dict_gets(xobject, "Resources"))
+        return True
+
+    def _fonts(self, resources: "mupdf.PdfObj") -> bool:
+        """MuPDF drops or garbles the text of a font it cannot load, and says nothing."""
+        fonts = mupdf.pdf_dict_gets(resources, "Font")
+        if _lost(fonts):
+            return False
+        for i in range(mupdf.pdf_dict_len(fonts)):
+            font = mupdf.pdf_dict_get_val(fonts, i)
+            if _lost(font):
+                return False
+            for key in ("Encoding", "ToUnicode", "DescendantFonts"):
+                value = mupdf.pdf_dict_gets(font, key)
+                if mupdf.pdf_is_indirect(value) and mupdf.pdf_is_null(value):
+                    return False
+            descendants = mupdf.pdf_dict_gets(font, "DescendantFonts")
+            if any(_lost(mupdf.pdf_array_get(descendants, j)) for j in range(mupdf.pdf_array_len(descendants))):
+                return False
+            to_unicode = mupdf.pdf_dict_gets(font, "ToUnicode")
+            if mupdf.pdf_is_stream(to_unicode) and not self._decodes(mupdf.pdf_to_num(to_unicode)):
+                return False
         return True
 
     def _decodes(self, number: int) -> bool:
