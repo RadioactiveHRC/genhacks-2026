@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { ApiError, MAX_BYTES, getHealth, getScenarios, runAgent, verify } from "./api";
 import { AgentPanel, FieldDetail, FieldTable, SplitView, VerdictBanner } from "./components";
+import { direction } from "./count";
+import { Analyzing, Dropzone, Empty, ErrorCard, ScenarioPicker } from "./Demo";
 import { Hero } from "./Hero";
+import { Reveal } from "./motion";
 import { BenchmarkPage, HowItWorks } from "./Pages";
 import type { AgentRun, Scenario, Source, VerifyResponse } from "./types";
-import { Icon, Logo, Reveal, Segmented } from "./ui";
+import { Logo, Segmented } from "./ui";
 
 type Tab = "demo" | "benchmark" | "how";
 const TABS: [Tab, string][] = [["demo", "Demo"], ["benchmark", "Benchmark"], ["how", "How it works"]];
@@ -24,9 +27,10 @@ export default function App() {
   const [agentLoading, setAgentLoading] = useState({ off: false, on: false });
   const [agentError, setAgentError] = useState<string | null>(null);
   const [heroSeen, setHeroSeen] = useState(false); // the opening animation plays once per visit
-  const [dragging, setDragging] = useState(false);
+  const [fresh, setFresh] = useState(true); // so does each result: coming back to this tab does not replay it
+  const [dir, setDir] = useState(0); // which way the next page comes in
+  const [refused, setRefused] = useState(0); // files turned away before any upload
   const results = useRef<HTMLDivElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const requestId = useRef(0); // ignore answers from a scenario the user already left
 
   useEffect(() => {
@@ -36,11 +40,11 @@ export default function App() {
 
   // The hero and the tiles can fill the screen, so bring each new answer to the visitor. In an effect,
   // because the page is only tall enough to scroll there once the result area has been drawn.
-  useEffect(() => { if (source) results.current?.scrollIntoView(); }, [source]);
+  useEffect(() => { if (source || refused) results.current?.scrollIntoView(); }, [source, refused]);
 
   const load = useCallback(async (s: Source) => {
     const id = ++requestId.current;
-    setSource(s); setLoading(true); setError(null); setData(null); setSelected(null); setRuns({}); setAgentError(null);
+    setSource(s); setLoading(true); setError(null); setData(null); setSelected(null); setRuns({}); setAgentError(null); setFresh(true);
     if (s.kind === "scenario") setAgent(scenarios.find((x) => x.id === s.id)?.agent ?? "accounts_payable");
     try {
       const d = await verify(s);
@@ -57,7 +61,7 @@ export default function App() {
 
   const onFile = (file: File | undefined) => {
     if (!file) return;
-    if (file.size > MAX_BYTES) { setError("That file is larger than 5 MB. Please pick a smaller PDF."); return; }
+    if (file.size > MAX_BYTES) { setError("That file is larger than 5 MB. Please pick a smaller PDF."); setRefused((n) => n + 1); return; }
     load({ kind: "upload", file });
   };
 
@@ -80,7 +84,11 @@ export default function App() {
   const selectedField = data?.report.fields.find((f) => f.id === selected) ?? null;
   const scenarioId = source?.kind === "scenario" ? source.id : null;
 
-  const goTo = (t: Tab) => { setTab(t); setHeroSeen(true); window.scrollTo({ top: 0, behavior: "instant" }); };
+  const goTo = (t: Tab) => {
+    if (t === tab) return;
+    setDir(direction(TABS.map(([id]) => id), tab, t)); setTab(t); setHeroSeen(true); setFresh(!data);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  };
 
   return (
     <>
@@ -91,43 +99,21 @@ export default function App() {
         </div>
       </header>
 
-      <main key={tab} className="view">
+      <main key={tab} className="view" style={{ "--dir": dir } as CSSProperties}>
         {tab === "demo" && (
           <>
             <Hero animate={!heroSeen} onBenchmark={() => goTo("benchmark")} />
 
             <section id="scenarios" className="block" tabIndex={-1}>
               <h2 className="title">Pick a scenario.</h2>
-              <div className="scenarios">
-                {scenarios.map((s) => {
-                  const active = scenarioId === s.id;
-                  return (
-                    <div key={s.id} className={`scenario ${active ? "active" : ""}`}>
-                      <button type="button" className="scenario-btn" aria-pressed={active} onClick={() => load({ kind: "scenario", id: s.id })}>
-                        <span className="scenario-icon"><Icon name={s.expected_verdict === "PASS" ? "clean" : s.doc_type === "paystub" ? "paystub" : "invoice"} size={28} /></span>
-                        <b>{s.title}</b><span className="scenario-text">{s.description}</span>
-                        <span className="scenario-check"><Icon name="check" size={16} /></span>
-                      </button>
-                      <a className="text-link" href={`/api/scenarios/${s.id}/pdf`} download aria-label={`Download PDF: ${s.title}`}>Download PDF</a>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className={`dropzone ${dragging ? "over" : ""}`}
-                onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-                onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
-                onDrop={(e) => { e.preventDefault(); setDragging(false); onFile(e.dataTransfer.files[0]); }}>
-                <input ref={fileInput} type="file" accept="application/pdf,.pdf" hidden aria-label="PDF to check" onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
-                <Icon name="upload" size={28} />
-                <p><span className="drag-hint">Drop a PDF here, or </span><button type="button" className="text-link" onClick={() => fileInput.current?.click()}>Upload your own PDF</button></p>
-                <p className="caption">{source?.kind === "upload" ? `${source.file.name} · ` : ""}max 5 MB, 5 pages</p>
-              </div>
+              <ScenarioPicker scenarios={scenarios} active={scenarioId} onPick={(id) => load({ kind: "scenario", id })} />
+              <Dropzone filename={source?.kind === "upload" ? source.file.name : null} onFile={onFile} />
             </section>
 
-            <div ref={results} className={`results ${source ? "active" : ""}`}>
-              {error && <div className="error" role="alert">{error}</div>}
-              {loading && <div className="card skeleton" role="status" aria-label="Analyzing"><span className="spinner" /><div className="sk-badge" /><div className="sk-faces"><div /><div /></div></div>}
-              {!data && !loading && !error && <div className="empty"><EmptyArt /><p>Pick a scenario above to see both faces of a PDF.</p></div>}
+            <div ref={results} className={`results ${source ? "active" : ""} ${fresh ? "fresh" : ""}`}>
+              {error && <ErrorCard message={error} />}
+              {loading && <Analyzing />}
+              {!data && !loading && !error && <Empty />}
 
               {data && (
                 <>
@@ -153,10 +139,3 @@ export default function App() {
     </>
   );
 }
-
-const EmptyArt = () => (
-  <svg width="132" height="104" viewBox="0 0 132 104" aria-hidden="true">
-    <g className="art-paper"><rect x="14" y="10" width="58" height="80" rx="8" /><path d="M26 30h30M26 42h34M26 54h22M40 74h20" /></g>
-    <g className="art-machine"><rect x="60" y="16" width="58" height="80" rx="8" /><path d="M72 36h30M72 48h34M72 60h22" /><path className="art-red" d="M80 80h26" /></g>
-  </svg>
-);

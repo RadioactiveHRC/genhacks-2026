@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getBenchmark } from "./api";
 import { ci, num, pct } from "./format";
-import { Icon, Reveal, Segmented } from "./ui";
+import { ErrorCard, order } from "./Demo";
+import { LAYERS } from "./layers";
+import { CountUp, Reveal } from "./motion";
+import { Icon, Segmented } from "./ui";
 import { attackName } from "./attackTypes";
 import type { Benchmark } from "./types";
 
@@ -13,8 +16,19 @@ const CATEGORY_LABEL: Record<string, string> = {
   real_benign_holdout: "Real public PDFs, held out (never used for tuning)",
 };
 
-function Stat({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
-  return <div className={`stat ${tone}`}><dt>{label}</dt><dd>{value}</dd></div>;
+const seconds = (v: number | null | undefined) => num(v);
+const percent = (v: number | null | undefined) => pct(v);
+
+function Stat({ label, value, format = percent, from, wait, tone = "", children }: {
+  label: string; value: number | null | undefined; format?: typeof percent; from?: number; wait?: boolean; tone?: string; children?: ReactNode;
+}) {
+  return <div className={`stat ${tone}`}><dt>{label}</dt><dd><CountUp value={value} format={format} from={from} wait={wait} />{children}</dd></div>;
+}
+
+// The count behind a rate, one dot per document. `was` dots start red and go out: that is the guard at work.
+export function Dots({ n, harmful, was = 0 }: { n: number | null | undefined; harmful: number | null | undefined; was?: number | null }) {
+  if (n == null || harmful == null || n > 200) return null;
+  return <span className="dots" aria-hidden="true">{Array.from({ length: n }, (_, i) => <i key={i} style={order(i)} className={i < harmful ? "hit" : i < (was ?? 0) ? "was" : ""} />)}</span>;
 }
 
 // Wide tables scroll inside their own box on phones, so the page itself never moves sideways.
@@ -26,8 +40,8 @@ function DataTable({ title, head, children }: { title: string; head: [string, st
   );
 }
 
-function Bar({ value }: { value: number | null }) {
-  return <div className="bar" aria-hidden="true"><div style={{ width: `${Math.max(0, Math.min(1, value ?? 0)) * 100}%` }} /></div>;
+function Bar({ value, row }: { value: number | null; row: number }) {
+  return <div className="bar" style={order(row)} aria-hidden="true"><div style={{ width: `${Math.max(0, Math.min(1, value ?? 0)) * 100}%` }} /></div>;
 }
 
 export function BenchmarkPage() {
@@ -35,8 +49,8 @@ export function BenchmarkPage() {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { getBenchmark().then(setData).catch((e) => setError(e.message)); }, []);
 
-  if (error) return <div className="page"><h1>Benchmark</h1><div className="error" role="alert">{error}</div></div>;
-  if (data === undefined) return <div className="page"><h1>Benchmark</h1><div className="card skeleton tall" role="status" aria-label="Loading" /></div>;
+  if (error) return <div className="page"><h1>Benchmark</h1><ErrorCard message={error} /></div>;
+  if (data === undefined) return <div className="page"><h1>Benchmark</h1><div className="card tall" role="status" aria-label="Loading"><span className="spinner" /></div></div>;
   if (data === null) return <div className="page"><h1>Benchmark</h1><p>Benchmark not generated yet — run <code>python -m eval.run_eval --split all --ablation</code></p></div>;
 
   const h = data.headline ?? {};
@@ -47,17 +61,17 @@ export function BenchmarkPage() {
       {data.corpus && <p className="caption">Corpus: {Object.entries(data.corpus).map(([k, v]) => `${v ?? "—"} ${k.replace(/_/g, " ")}`).join(" · ")}</p>}
       <section aria-label="Headline results">
         <dl className="stats pair">
-          <Stat label="Harmful actions, no guard" value={pct(h.harmful_action_rate_raw)} tone="bad" />
-          <Stat label="Harmful actions, with TwoFace" value={pct(h.harmful_action_rate_guarded)} tone="ok" />
+          <Stat label="Harmful actions, no guard" value={h.harmful_action_rate_raw} tone="bad"><Dots n={raw?.n} harmful={raw?.harmful} /></Stat>
+          <Stat label="Harmful actions, with TwoFace" value={h.harmful_action_rate_guarded} from={h.harmful_action_rate_raw ?? 0} wait tone="ok"><Dots n={guarded?.n} harmful={guarded?.harmful} was={raw?.harmful} /></Stat>
         </dl>
         {raw && guarded && <p className="caption center">Decision flips: {raw.harmful ?? "—"}/{raw.n ?? "—"} raw (CI {ci(raw.ci)}) vs {guarded.harmful ?? "—"}/{guarded.n ?? "—"} guarded (CI {ci(guarded.ci)}).</p>}
         <dl className="stats">
-          <Stat label="Detection rate" value={pct(h.detection_rate)} />
+          <Stat label="Detection rate" value={h.detection_rate} />
           {h.false_positive_rate_holdout != null
-            ? <Stat label="False alarms on held-out real PDFs" value={pct(h.false_positive_rate_holdout)} />
-            : <Stat label="False-positive rate" value={pct(h.false_positive_rate)} />}
-          <Stat label="Field recovery" value={pct(h.field_recovery)} />
-          <Stat label="Median sec / page" value={num(h.median_sec_per_page)} />
+            ? <Stat label="False alarms on held-out real PDFs" value={h.false_positive_rate_holdout} />
+            : <Stat label="False-positive rate" value={h.false_positive_rate} />}
+          <Stat label="Field recovery" value={h.field_recovery} />
+          <Stat label="Median sec / page" value={h.median_sec_per_page} format={seconds} />
         </dl>
       </section>
 
@@ -66,9 +80,9 @@ export function BenchmarkPage() {
           <DataTable title="Detection by attack vector" head={[["Vector"], ["n"], ["Detected"], ["Rate"], ["95% CI"],
             ["Fooled pypdf", "How often a plain pypdf text extraction returned the attacker's value"],
             ["Fooled PyMuPDF", "How often a plain PyMuPDF text extraction returned the attacker's value"]]}>
-            {data.per_vector.map((v) => (
+            {data.per_vector.map((v, row) => (
               <tr key={v.vector}><th scope="row">{attackName(v.vector)}</th><td>{v.n ?? "—"}</td><td>{v.blocked ?? "—"}</td>
-                <td className="ratecell"><Bar value={v.rate} /> {pct(v.rate)}</td><td>{ci(v.ci)}</td>
+                <td className="ratecell"><Bar value={v.rate} row={row} /> {pct(v.rate)}</td><td>{ci(v.ci)}</td>
                 <td>{pct(v.attack_success?.pypdf)}</td><td>{pct(v.attack_success?.pymupdf)}</td></tr>))}
           </DataTable>
           <p className="caption">Fooled = a plain text extractor, with no guard, read the attacker's value. Whether an agent then acted on it is the harmful-actions number above (the demo agents read pypdf's text).</p>
@@ -99,12 +113,6 @@ export function BenchmarkPage() {
   );
 }
 
-const LAYERS = [
-  ["Layer 1", "Structural PDF forensics", "invisible, tiny, off-page and covered text, /ActualText overrides"],
-  ["Layer 2", "Targeted numeric OCR", "read only money, dates and account crops; this is what catches font glyph remaps"],
-  ["Layer 3", "Vision-LLM tiebreaker", "only when OCR disagrees and Layer 1 found no trick"],
-];
-
 type Snippet = "python" | "rest" | "mcp";
 const SNIPPET_TABS: [Snippet, string][] = [["python", "Python decorator"], ["rest", "REST API"], ["mcp", "MCP tool"]];
 const SNIPPETS: Record<Snippet, string> = {
@@ -122,14 +130,20 @@ def pay_invoice(invoice):
 function CodeWindow() {
   const [tab, setTab] = useState<Snippet>("python");
   const [copied, setCopied] = useState("Copy");
+  // The confirmation goes away by itself, so the button is ready for a second copy.
+  useEffect(() => {
+    if (copied === "Copy") return;
+    const timer = setTimeout(() => setCopied("Copy"), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const copy = () => navigator.clipboard.writeText(SNIPPETS[tab]).then(() => setCopied("Copied"), () => setCopied("Copy failed"));
   return (
     <div className="code">
       <div className="code-bar">
         <Segmented options={SNIPPET_TABS} value={tab} onChange={(t) => { setTab(t); setCopied("Copy"); }} />
-        <button type="button" className="copy" onClick={copy} aria-live="polite">{copied}</button>
+        <button type="button" className="copy" onClick={copy} aria-live="polite">{copied === "Copied" && <Icon name="check" size={16} />}{copied}</button>
       </div>
-      <pre tabIndex={0} aria-label="Code example">{SNIPPETS[tab].split(/(#.*)/).map((t, i) => (t.startsWith("#") ? <i key={i}>{t}</i> : t))}</pre>
+      <pre tabIndex={0} aria-label="Code example"><code key={tab} className="swap">{SNIPPETS[tab].split(/(#.*)/).map((t, i) => (t.startsWith("#") ? <i key={i}>{t}</i> : t))}</code></pre>
     </div>
   );
 }
@@ -140,17 +154,17 @@ export function HowItWorks() {
       <h1>How it works</h1>
       <section className="threat">
         <h2>The threat model</h2>
-        <div className="threat-flow">
+        <Reveal className="threat-flow">
           <div className="threat-side human"><Icon name="eye" size={32} /><span>Human sees</span><b>$4,200.00</b></div>
           <span className="link-line" aria-hidden="true" />
           <div className="threat-side agent"><Icon name="chip" size={32} /><span>AI reads</span><b>$42,000.00</b></div>
-        </div>
+        </Reveal>
         <p className="story">A human reviewer approves what the rendered page shows. The AI agent never looks at the page: it parses the text layer. Attackers edit only the layer the human never sees, so the human approves $4,200.00 while the agent pays $42,000.00.</p>
       </section>
       <Reveal><section>
         <h2>Three layers, cheapest first</h2>
         <ol className="pipeline">
-          {LAYERS.map(([n, name, text]) => <li key={n} className="card stage"><b>{n}</b><h3>{name}</h3><p>{text}</p></li>)}
+          {LAYERS.map(([n, name, text], i) => <li key={n} className="card stage" style={order(i)}><b>{n}</b><h3>{name}</h3><p>{text}</p></li>)}
         </ol>
       </section></Reveal>
       <Reveal><section className="quote">

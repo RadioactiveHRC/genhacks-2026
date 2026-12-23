@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ATTACK_TYPES, attackName } from "./attackTypes";
+import { ErrorCard, order } from "./Demo";
 import type { AgentRun, FieldResult, PageImage, Report, VerifyResponse } from "./types";
 import { Icon, Segmented } from "./ui";
 
@@ -39,7 +40,7 @@ export function VerdictBanner({ report, mock }: { report: Report; mock?: boolean
       <h2 className={`badge ${cls}`}><Icon name={icon} size={36} />{report.verdict}</h2>
       {layer && <p className={`caught ${cls}`}>{layer}</p>}
       <p className="summary">{report.summary}</p>
-      <p className="caption">risk {report.risk}/100</p>
+      <div className="risk"><div className="risk-track" aria-hidden="true"><i className={cls} style={{ "--risk": report.risk / 100 } as CSSProperties} /></div><p className="caption">risk {report.risk}/100</p></div>
       {mock && <p className="caption">Sample data: the detection engine is not connected yet.</p>}
     </section>
   );
@@ -53,13 +54,13 @@ function PageOverlay({ page, report, selected, onSelect }: {
   return (
     <div className="page-wrap">
       <img src={page.image} alt={`Rendered page ${page.index + 1}, as a human sees it`} />
-      {fields.map((f) => {
+      {fields.map((f, i) => {
         const [x0, y0, x1, y1] = f.bbox;
         // Percentages = bbox x (displayed width / page.width), and they keep working when the image resizes.
         if (x1 < 0 || y1 < 0 || x0 > page.width || y0 > page.height) return null;
         const style = {
           left: `${(x0 / page.width) * 100}%`, top: `${(y0 / page.height) * 100}%`,
-          width: `${((x1 - x0) / page.width) * 100}%`, height: `${((y1 - y0) / page.height) * 100}%`,
+          width: `${((x1 - x0) / page.width) * 100}%`, height: `${((y1 - y0) / page.height) * 100}%`, ...order(isBad(f) ? 0 : Math.min(i, 12)), // the changed values light up first
         };
         return (
           <button key={f.id} type="button" style={style} data-box={f.id}
@@ -135,7 +136,8 @@ export function SplitView({ data, selected, onSelect }: { data: VerifyResponse; 
   return (
     <section>
       <div className="face-switch"><Segmented options={[["page", "What you see"], ["text", "What your AI reads"]]} value={face} onChange={setFace} /></div>
-      <div className={`faces show-${face}`} ref={faces} onAnimationEnd={measure}>
+      <div className={`faces show-${face}`} ref={faces} 
+        onAnimationEnd={(e) => { if ((e.target as Element).classList.contains("face")) measure(); /* they slid in: the ends moved */ }}>
         <div className="face face-page">
           <h3><Icon name="eye" /> What you see</h3>
           <p className="caption">The rendered page. Click a box for details.</p>
@@ -152,7 +154,7 @@ export function SplitView({ data, selected, onSelect }: { data: VerifyResponse; 
           ))}
         </div>
         <svg className="links" aria-hidden="true">
-          {lines.map((l) => <g key={l.id} className={selected === l.id ? "sel" : ""}><path d={l.d} pathLength={1} /><circle cx={l.x} cy={l.y} r={4} /></g>)}
+          {lines.map((l, i) => <g key={l.id} style={order(Math.min(i, 6))} className={selected === l.id ? "sel" : ""}><path d={l.d} pathLength={1} /><circle cx={l.x} cy={l.y} r={4} /></g>)}
         </svg>
       </div>
     </section>
@@ -174,7 +176,7 @@ export function FieldDetail({ field }: { field: FieldResult | null }) {
   if (!field) return <section className="card detail"><p className="caption">Select a field on the page or in the table to see the evidence.</p></section>;
   const cls = statusClass(field);
   return (
-    <section className="card detail" aria-live="polite">
+    <section className="card detail" aria-live="polite"><div key={field.id} className="swap">
       <h3>{field.label || field.name} <span className={`pill ${cls}`}>{field.status}</span></h3>
       <div className="vs">
         <div className="vs-human"><div className="caption">Human sees</div><div className="big">{pageShows(field, "nothing (not visible)")}</div></div>
@@ -188,7 +190,7 @@ export function FieldDetail({ field }: { field: FieldResult | null }) {
         Decided by {field.decided_by}
         {field.ocr_confidence != null && ` · OCR confidence ${field.ocr_confidence.toFixed(0)}%`}
       </p>
-    </section>
+    </div></section>
   );
 }
 
@@ -200,8 +202,8 @@ export function FieldTable({ fields, selected, onSelect }: { fields: FieldResult
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Fields"><table className="fields">
         <thead><tr><th scope="col">Field</th><th scope="col">Human sees</th><th scope="col">Agent reads</th><th scope="col">Status</th><th scope="col">Attack vector</th></tr></thead>
         <tbody>
-          {fields.map((f) => (
-            <tr key={f.id} className={selected === f.id ? "sel" : ""} onClick={() => onSelect(f.id)}>
+          {fields.map((f, i) => (
+            <tr key={f.id} style={order(i)} className={selected === f.id ? "sel" : ""} onClick={() => onSelect(f.id)}>
               <th scope="row"><button type="button" aria-pressed={selected === f.id}>{f.label || f.name}</button></th>
               <td className="mono">{pageShows(f, "—")}</td>
               <td className={`mono ${isBad(f) ? "red" : ""}`}>{f.agent_reads}</td>
@@ -219,7 +221,7 @@ export function FieldTable({ fields, selected, onSelect }: { fields: FieldResult
 const AGENT_LABEL: Record<string, string> = { accounts_payable: "AP agent", underwriter: "Underwriter agent" };
 
 function RunCard({ title, run, loading, guard }: { title: string; run?: AgentRun; loading: boolean; guard: boolean }) {
-  if (loading) return <div className="run skeleton" aria-busy="true"><div className="caption">{title}</div><div className="sk-line" /><div className="sk-line short" /></div>;
+  if (loading) return <div className="run" aria-busy="true"><div className="caption">{title}</div><div className="sk-line" /><div className="sk-line short" /></div>;
   if (!run) return <div className="run idle"><div className="caption">{title}</div><p>{guard ? "Run the agent with the guard on to see it blocked." : "Run the agent with no guard to see what it does."}</p></div>;
   const blocked = run.action === "BLOCKED";
   const cls = blocked ? "ok" : run.action === "PAY" || run.action === "APPROVE" ? (guard ? "ok" : "bad") : "warn";
@@ -265,8 +267,8 @@ export function AgentPanel(props: {
         <button type="button" className="button primary" onClick={() => onRun(guard)} disabled={loading.on || loading.off}>Run agent</button>
         <button type="button" className="button secondary" onClick={onRunBoth} disabled={loading.on || loading.off}>Compare OFF vs ON</button>
       </div>
-      {error && <div className="error" role="alert">{error}</div>}
-      <div className="runs">
+      {error && <ErrorCard message={error} />}
+      <div className="runs" aria-live="polite">
         <RunCard title="Guard OFF" run={runs.off} loading={loading.off} guard={false} />
         <div className="arrow" aria-hidden="true">→</div>
         <RunCard title="Guard ON" run={runs.on} loading={loading.on} guard />
