@@ -10,24 +10,31 @@ Policy:
   must not earn a PASS by being too costly to check. Such a field is not called
   "unreadable" or "nothing visible" anywhere: nobody looked at the page for it.
 - REVIEW if OCR itself failed on a field (Tesseract missing or crashed): the
-  check did not run to the end, whatever the field is called.
-- PASS   otherwise. An unconfirmed reading of a minor field (a line-item unit
-  price) is listed in the report but does not stop the agent, which does not
-  act on that number. The summary counts such fields, and says so when Layer 1
-  flagged one of them.
+  check did not run to the end, whatever the field is called. Such a field is
+  REVIEW itself (reconcile.py): a comparison that was not finished is neither
+  a mismatch nor "nothing visible".
+- PASS   otherwise. A minor field (a line-item unit price, a date) that OCR
+  could not confirm is listed in the report but does not change the verdict:
+  one unreadable line item is normal in real documents. The summary counts
+  such fields, and says so when Layer 1 flagged one of them. Which fields are
+  minor is read from their labels (is_critical). That is a judgement about
+  typical documents, not a promise about which numbers an agent uses.
 
-safe_values holds a field only when the page confirmed its value: MATCH (text
-and pixels agree) and MISMATCH (what the page shows). A HIDDEN field has no
-visible value. A REVIEW field's human_sees, when it has one, is an OCR reading
-that could not be confirmed: evidence for a person, not a value to act on.
-With OCR switched off nothing is compared, so nothing is confirmed.
+safe_values holds a field only when OCR read its value on the page with the
+confidence its status needs: MATCH (text and pixels agree) and MISMATCH
+(OCR's reading of what the page shows). A MISMATCH value is a reading, not a
+guarantee: where the hidden text is far smaller than the printed number, the
+crop can cut the printed number short (docs/API.md, "Safe values"). A HIDDEN
+field has no visible value. A REVIEW field's human_sees, when it has one, is an
+OCR reading that could not be confirmed: evidence for a person, not a value to
+act on. With OCR switched off nothing is compared, so nothing is confirmed.
 """
 
 from __future__ import annotations
 
 import re
 
-from .layer2_numeric_ocr import NOT_CHECKED
+from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED
 from .schema import FieldResult, FieldStatus, Finding, Verdict
 
 _CRITICAL_LABEL = re.compile(
@@ -59,6 +66,10 @@ def not_compared(f: FieldResult) -> bool:
     return f.status == FieldStatus.REVIEW and NOT_CHECKED in f.evidence
 
 
+def _of_fields(n: int) -> str:
+    return f"{n} financial field{'s' if n != 1 else ''}"
+
+
 def _key_fields(fields: list[FieldResult]) -> str:
     n = len(fields)
     return f"{n} key field{'s' if n != 1 else ''} could not be confirmed. " + " ".join(
@@ -87,8 +98,7 @@ def _layer1_only(fields: list[FieldResult], findings: list[Finding],
     if not fields:
         return Verdict.PASS, min(25, 3 * len(findings)), "PASS: no financial fields found.", {}
     return (Verdict.PASS, min(25, 3 * len(findings)),
-            f"PASS (Layer 1 only): no hiding trick found on {len(fields)} financial "
-            f"field{'s' if len(fields) != 1 else ''}.{tail}", {})
+            f"PASS (Layer 1 only): no hiding trick found on {_of_fields(len(fields))}.{tail}", {})
 
 
 def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 0, *,
@@ -96,13 +106,18 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
     """`unchecked`: how many of `fields` the engine counted as not compared with the page (OCR
     budget spent). The fields say so themselves too (`not_compared`), and the larger number
     counts: losing either signal must not turn "nobody looked" into PASS.
-    `ocr_errors`: on how many of `fields` Tesseract was missing or crashed.
+    `ocr_errors`: on how many of `fields` Tesseract was missing or crashed. Those fields say
+    so too (OCR_FAILED in their evidence), and again the larger number counts.
     `ocr_ran`: False when TWOFACE_LAYERS switched OCR off."""
     bad = [f for f in fields if f.status in (FieldStatus.MISMATCH, FieldStatus.HIDDEN)]
     if not ocr_ran:
         return _layer1_only(fields, findings, bad)
     skipped = [f for f in fields if not_compared(f)]
     unchecked = max(unchecked, len(skipped))
+    said_failed = sum(OCR_FAILED in f.evidence for f in fields)
+    count_alone = ocr_errors > said_failed  # the engine's count, with no field to pin it on
+    ocr_errors = max(ocr_errors, said_failed)
+    layer1_note = ""  # what Layer 1 flagged among the minor fields OCR could not confirm
     review = [f for f in fields if f.status == FieldStatus.REVIEW and not not_compared(f)]
     critical_review = [f for f in review if is_critical(f)]
     minor_review = [f for f in review if not is_critical(f)]
@@ -123,7 +138,7 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
         verdict = Verdict.REVIEW
         risk = max(60, min(75, 50 + 5 * unconfirmed_key) if unconfirmed_key else 0, 75 if flagged else 0)
         summary = ("REVIEW: TwoFace stops checking a document after a fixed amount of work. "
-                   f"{unchecked} of {len(fields)} financial fields {'were' if unchecked != 1 else 'was'} "
+                   f"{unchecked} of {_of_fields(len(fields))} {'were' if unchecked != 1 else 'was'} "
                    "not compared with the page")
         if key:
             summary += (f", including {len(key)} key field{'s' if len(key) != 1 else ''} ("
@@ -146,26 +161,41 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
             summary = "PASS: no financial fields found."
         elif minor_review:
             n = len(minor_review)
-            summary = (f"PASS: {matched} of {len(fields)} financial fields match what a human sees; "
-                       f"{n} minor field{'s' if n != 1 else ''} could not be double-checked by OCR")
+            if len(fields) == 1:
+                summary = "PASS: the 1 financial field is a minor one that could not be double-checked by OCR"
+            else:
+                summary = (f"PASS: {matched} of {len(fields)} financial fields match what a human sees; "
+                           f"{n} minor field{'s' if n != 1 else ''} could not be double-checked by OCR")
             flagged = [f for f in minor_review if f.attack_type]
             if flagged:  # "no sign of tampering" would contradict the report's own evidence
                 first = flagged[0]
                 who, why = first.label or first.name, (first.evidence[0] if first.evidence else None)
-                summary += (f". Layer 1 flagged it ({who})" if n == 1 else
-                            f". Layer 1 flagged {len(flagged)} of them, for example {who}") + (f": {why}" if why else ".")
+                layer1_note = (f"Layer 1 flagged it ({who})" if n == 1 else
+                               f"Layer 1 flagged {len(flagged)} of them, for example {who}") + (f": {why}" if why else ".")
+                summary += ". " + layer1_note
             else:
                 summary += ", with no sign of tampering."
+        elif len(fields) == 1:
+            summary = "PASS: the 1 financial field matches what a human sees."
         else:
             summary = f"PASS: all {len(fields)} financial fields match what a human sees."
     if ocr_errors:
         # Tesseract was missing or crashed on some field, so the check did not run to the end.
         # verdict.py lets an unread "minor" field through, because one unreadable line item is
         # normal. A broken OCR engine is different: no PASS, however the fields are labelled.
-        failed = (f"OCR failed on {ocr_errors} of {len(fields)} financial field{'s' if len(fields) != 1 else ''}, "
+        failed = (f"OCR failed on {ocr_errors} of {_of_fields(len(fields))}, "
                   f"so the page could not confirm {'it' if ocr_errors == 1 else 'them'}.")
         if verdict == Verdict.PASS:
+            # The PASS sentence is replaced, but not what it knew: how many other minor fields
+            # OCR could not confirm, and what Layer 1 flagged among the minor fields.
             verdict, risk, summary = Verdict.REVIEW, max(risk, 50), "REVIEW: " + failed
+            others = 0 if count_alone else sum(OCR_FAILED not in f.evidence for f in minor_review)
+            if others:
+                summary += (f" {others} other minor field{'s' if others != 1 else ''} "
+                            "could not be double-checked by OCR.")
+            if layer1_note:
+                summary += " " + layer1_note.replace("flagged it (", "flagged a minor field (").replace(
+                    " of them,", " of the minor fields,")
         else:
             summary += " " + failed
     safe = {}
@@ -173,7 +203,7 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
         if f.status == FieldStatus.MATCH:
             safe[f.name] = f.agent_reads  # the text layer and the pixels agree
         elif f.status == FieldStatus.MISMATCH and f.human_sees:
-            safe[f.name] = f.human_sees  # what the page shows, read with confidence
+            safe[f.name] = f.human_sees  # OCR's reading of what the page shows, at a mismatch's confidence
         # Anything else was not confirmed on the page, so it is left out: a HIDDEN field shows
         # nothing, and a REVIEW field was not read, was not reached, or was read without
         # confidence. That last kind has a human_sees, and it can be far off ("$1,118,887.00"

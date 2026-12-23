@@ -103,6 +103,12 @@ def test_a_made_up_name_never_takes_the_name_a_field_really_has():
     assert dedupe_names(["total", "total", "total_2"]) == ["total", "total_3", "total_2"]
     assert dedupe_names(["total_2", "total", "total"]) == ["total_2", "total", "total_3"]
     assert dedupe_names(["a", "a_2", "a", "a_2", "a_2_2"]) == ["a", "a_2", "a_3", "a_2_3", "a_2_2"]
+    assert dedupe_names(["total", "total", "total_2", "total_2"]) == ["total", "total_3", "total_2", "total_2_2"]
+    # find_candidates calls an unlabelled amount "amount_1". That name is made up as well,
+    # so a field labelled "Amount 1" keeps it, wherever the two stand.
+    assert dedupe_names(["amount_1", "amount_1"], [True, False]) == ["amount_1_2", "amount_1"]
+    assert dedupe_names(["amount_1", "amount_1"], [False, True]) == ["amount_1", "amount_1_2"]
+    assert dedupe_names(["amount_1", "amount_2"], [True, True]) == ["amount_1", "amount_2"]
 
 
 def test_ocr_failure_holds_a_key_field_for_review_and_offers_no_values(monkeypatch):

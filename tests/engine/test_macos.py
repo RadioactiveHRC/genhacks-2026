@@ -67,3 +67,33 @@ def test_a_temp_folder_the_program_chose_itself_is_kept(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=REPO, env=dict(os.environ),
                          capture_output=True, text=True, timeout=60)
     assert out.stdout.strip() == str(tmp_path), out.stderr[-800:]
+
+
+@mac_only
+def test_a_temp_folder_set_after_the_import_is_fixed_too(tmp_path):
+    """TMPDIR can change after twoface is imported (a server that sets up its environment
+    late). The folder is looked at again before each document, so OCR keeps working."""
+    pdf = tmp_path / "poisoned.pdf"
+    pdf.write_bytes(pdfs.build(pdfs.invisible))
+    code = ("import os, sys, tempfile; from twoface import verify_pdf; os.environ['TMPDIR'] = sys.argv[2]; "
+            "tempfile.tempdir = None; print(verify_pdf(open(sys.argv[1], 'rb').read()).verdict.value, tempfile.gettempdir())")
+    under_tmp = tempfile.mkdtemp(dir="/tmp")
+    try:
+        for folder, fixed in (("/tmp", "/private/tmp"), (under_tmp, os.path.realpath(under_tmp))):
+            out = subprocess.run([sys.executable, "-c", code, str(pdf), folder], cwd=REPO, env=dict(os.environ),
+                                 capture_output=True, text=True, timeout=180)
+            assert out.stdout.split() == ["BLOCK", fixed], out.stderr[-800:]  # its own folder, not just /private/tmp
+    finally:
+        shutil.rmtree(under_tmp, ignore_errors=True)
+
+
+@mac_only
+def test_a_folder_twoface_chose_is_given_up_when_tmpdir_changes(tmp_path):
+    """Imported with TMPDIR=/tmp, twoface pins /private/tmp. That is its own choice, not the
+    program's, so a TMPDIR set later is obeyed at the next document."""
+    code = ("import os, sys, tempfile; import twoface; from twoface.layer2_numeric_ocr import "
+            "_keep_tesseract_temp_files_findable as again; first = tempfile.tempdir; os.environ['TMPDIR'] = sys.argv[1]; "
+            "again(); print(first, tempfile.gettempdir())")
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=REPO, env=dict(os.environ) | {"TMPDIR": "/tmp"},
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["/private/tmp", str(tmp_path)], out.stderr[-800:]

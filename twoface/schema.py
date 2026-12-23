@@ -76,10 +76,10 @@ class FieldResult(BaseModel):
     name: str = Field(description='snake_case key used in safe_values, e.g. "total_due".')
     agent_reads: str = Field(description="What a text-layer AI agent extracts.")
     human_sees: Optional[str] = Field(
-        description="What the rendered page shows. None = no value to give: nothing is visible "
-        "(HIDDEN), or the page could not be read or was not compared (REVIEW; `evidence` says which). "
-        "On a REVIEW field a value here is an OCR reading that could not be confirmed: evidence for "
-        "a person, not a value to act on."
+        description="OCR's reading of the rendered page. None = no value to give: nothing is visible "
+        "(HIDDEN), or the page could not be read or was not compared (REVIEW; `evidence` says which), "
+        "or OCR is switched off (every field; `evidence` says so). On a REVIEW field a value here is "
+        "an OCR reading that could not be confirmed: evidence for a person, not a value to act on."
     )
     status: FieldStatus
     attack_type: Optional[str] = Field(default=None, description="Primary technique (a key of ATTACK_TYPES).")
@@ -106,7 +106,7 @@ class Report(BaseModel):
     findings: list[Finding]
     safe_values: dict[str, str] = Field(
         description="name -> the value the page confirmed: MATCH and MISMATCH fields only (for a "
-        "MISMATCH, what the page shows). A field the page did not confirm is left out, never filled "
+        "MISMATCH, OCR's reading of what the page shows). A field the page did not confirm is left out, never filled "
         "with the agent's value: HIDDEN, and every REVIEW field (unread, read without confidence, or "
         "not compared). Empty when OCR is switched off."
     )

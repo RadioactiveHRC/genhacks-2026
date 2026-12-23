@@ -24,7 +24,7 @@ import pymupdf
 from PIL import Image, ImageDraw, ImageOps
 
 from .errors import SettingError
-from .fields import Candidate, extract_value, normalize, values_in
+from .fields import Candidate, extract_value, normalize, values_in, well_formed
 from .render import MAX_CROP_PIXELS, render_capped
 from .tokens import Box
 
@@ -46,6 +46,12 @@ MAX_OCR_PIXELS = 25_000_000   # pixels handed to Tesseract per document
 TESSERACT_TIMEOUT = 20        # seconds for one run. A backstop only: a normal run takes about 0.05 s.
                               # A run that reaches it ends OCR for the document, like a spent budget.
 NOT_CHECKED = "Not compared with the page: TwoFace had already done as much checking as it does for one document."
+# Tesseract was missing or crashed on this number, on the first look or part-way through the
+# second. The comparison was not finished, so the field is REVIEW, never a mismatch.
+OCR_FAILED = "OCR failed while reading this number, so the comparison with the page was not finished."
+# OCR is switched off (TWOFACE_LAYERS). It starts like NOT_CHECKED on purpose: the web app
+# prints "not compared" for a field whose evidence starts with these words.
+OCR_OFF = "Not compared with the page: OCR is switched off."
 RULE_MEAN = 80        # a pixel column/row this dark on average is a table rule, not a digit
 _WHITELIST = {
     "amount": "0123456789$,.-()",
@@ -66,18 +72,25 @@ def _keep_tesseract_temp_files_findable() -> None:
     SHELL, TERM and USER). Tesseract then looked in the wrong folder and every crop came back
     unreadable. /private/tmp is the same folder under a name Leptonica leaves alone.
     """
+    global _our_temp_folder
     if sys.platform != "darwin":
         return
+    if _our_temp_folder is not None and tempfile.tempdir == _our_temp_folder:
+        tempfile.tempdir = None  # our own earlier choice, not the program's: decide again
+    _our_temp_folder = None
     unset = tempfile.tempdir is None
     tmp = tempfile.gettempdir()
     if tmp == "/tmp" or tmp.startswith("/tmp/"):  # the only paths Leptonica rewrites
-        tempfile.tempdir = os.path.realpath(tmp)
+        tempfile.tempdir = _our_temp_folder = os.path.realpath(tmp)
     elif unset:
         # gettempdir() remembers its answer. Nothing needed changing, so forget it again: a
         # program that sets TMPDIR after importing twoface is still obeyed.
         tempfile.tempdir = None
 
 
+# Called when twoface is imported and again before each document's OCR (engine.verify_pdf):
+# TMPDIR can change in between, and a later "/tmp" would otherwise leave every crop unreadable.
+_our_temp_folder: Optional[str] = None  # the folder chosen here, to tell it from the program's own choice
 _keep_tesseract_temp_files_findable()
 
 
@@ -93,6 +106,7 @@ class OcrResult:
     skipped: bool = False           # not read, or not read to the end: the document's OCR budget was spent
     all_values: list[str] = field(default_factory=list)  # every value seen in the crop
     alt_values: list[str] = field(default_factory=list)  # values seen by re-reads (for agreement)
+    whole: Optional[str] = None     # the whole number, when `value` is a cut-off piece of it (whole_number)
 
 
 class OcrBudgetSpent(Exception):
@@ -387,6 +401,29 @@ def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBu
         return OcrResult(source="none", ink=True, error=True)
 
 
+def whole_number(kind: str, piece: Optional[str], alts: list[str]) -> Optional[str]:
+    """The number that `piece` is a cut-off part of, if the second look read one.
+
+    The crop for a microscopic token is a guess at where the printed number sits, and it can
+    cut that number short: "$3,61" of "$3,617.99", read with high confidence. The second look
+    uses wider and sharper crops. A well-shaped reading that it made at least twice, and that
+    begins or ends with every digit of `piece`, is the whole number. The longest such one wins.
+    """
+    def digits(v: str) -> str:
+        return "".join(ch for ch in v if ch.isdigit())
+
+    d = digits(piece or "")
+    if not d:
+        return None
+    seen: dict[str, list[str]] = {}
+    for v in alts:
+        dv = digits(v)
+        if len(dv) > len(d) and (dv.startswith(d) or dv.endswith(d)) and well_formed(kind, v):
+            seen.setdefault(normalize(kind, v), []).append(v)
+    twice = [vs for vs in seen.values() if len(vs) >= 2]
+    return max(twice, key=lambda vs: (len(digits(vs[0])), len(vs)))[0] if twice else None
+
+
 def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult, budget: Optional[OcrBudget] = None) -> OcrResult:
     """Called only when the first reading disagrees with the agent.
 
@@ -432,9 +469,13 @@ def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult, budget: Opti
     except OcrBudgetSpent:
         return not_checked()
     except Exception:
-        # Tesseract crashed part-way through the second look. The first reading stands as it
-        # was, unconfirmed, and the engine must hear about the failure: without it, a number
-        # under a minor label went through as PASS.
+        # Tesseract crashed part-way through the second look, the one that clears an honest
+        # number of a first misreading. Say so: reconcile then makes the field REVIEW, with the
+        # first reading as an unconfirmed one, and the engine counts the failure. Without the
+        # flag a number under a minor label went through as PASS, and a first misreading of
+        # an honest scan stood as a mismatch.
         first.error = True
     first.alt_values = alts
+    if not first.error and not cand.masked:
+        first.whole = whole_number(cand.kind, first.value, alts)
     return first
