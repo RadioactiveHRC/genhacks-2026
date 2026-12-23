@@ -188,14 +188,15 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         ocr_errors = 0  # fields where Tesseract was missing or crashed
         reading = PageReading(doc)
         unread: list[int] = []  # pages that were not read completely: never PASS
-        for page in doc:  # lazily loads one page at a time
+        for index in range(doc.page_count):
+            reading.start()  # before the page is loaded: MuPDF can already warn about it then
+            page = doc[index]
             r = page.rect
             pages.append(PageInfo(index=page.number, width=float(r.width), height=float(r.height)))
             # Text coordinates are for the unrotated page; this is the visible area in them.
             vr = (r * page.derotation_matrix).normalize() if page.rotation else r
             visible: Box = (vr.x0, vr.y0, vr.x1, vr.y1)
             t = time.perf_counter()
-            reading.start()
             tokens = build_tokens(page)
             if not reading.complete(page):
                 unread.append(page.number)

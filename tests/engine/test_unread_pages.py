@@ -253,8 +253,8 @@ def test_a_page_mupdf_gives_up_on():
     assert "$5.00" in extract_text(data)[0]
     report = assert_not_passed(data)
     assert report.fields == []
-    fewer = verify_pdf(pdfs.raw_pdf(b"zz " * 50 + pdfs.RAW_TEXT))  # read to the end, and PASS
-    assert (fewer.verdict, len(fewer.fields)) == (Verdict.PASS, 1)
+    # A single one is enough: which text it cost cannot be told from the warning.
+    assert len(assert_not_passed(pdfs.raw_pdf(b"zz " + pdfs.RAW_TEXT)).fields) == 1
 
 
 def test_a_page_the_file_does_not_count():
@@ -313,7 +313,7 @@ def test_a_damaged_character_map():
 
 @pytest.mark.parametrize("data", [
     pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 10>>"),
-    pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length 99>>"),
+    pdfs.raw_pdf().replace(b"/Length %d>>" % len(pdfs.RAW_TEXT), b"/Length %d>>" % (len(pdfs.RAW_TEXT) + 1)),
     pdfs.raw_pdf(b"", stream=b"/Filter/FlateDecode"),
     pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents []     "),
     pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents null   "),

@@ -10,13 +10,17 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
 * an XObject it names is one MuPDF skips: neither a picture nor a form it draws;
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
-* MuPDF says it gave up on the rest of a content stream;
+* MuPDF gives any warning while the page is loaded and its text is read: it names what it skips,
+  cuts short or replaces with a stand-in. Only a /Length that is too short is let through;
+* one of those streams holds the word "endstream": MuPDF stops there, and other readers go on;
 * a font it names, or a part of one, cannot be loaded or does not decode;
 * the page tree holds a page that MuPDF does not load in its place: MuPDF goes by the tree's
   /Count, and other readers walk its /Kids.
 """
 
 from __future__ import annotations
+
+from typing import Iterable, Iterator
 
 import pymupdf
 from pymupdf import mupdf
@@ -31,13 +35,11 @@ MAX_PAGE_TREE_NODES = 10_000  # entries; a document of 5 pages has a handful
 # one read costs time and memory, and many fonts can share one huge array.
 MAX_FONT_ENTRIES = 100_000
 
-# MuPDF's warnings are the only sign that it gave up on the rest of a content stream: after too
-# many syntax errors, or after a picture written inline whose length took it past the text.
-_GAVE_UP = ("ignoring rest of page", "syntax error after inline image")
-# A wrong /Length is common in honest files and loses nothing: MuPDF reads on to "endstream".
-# A stream that really is cut short also fails in its decoder, which warns separately.
+# The one warning that can be harmless. When /Length is too short, MuPDF and pypdf both read on to
+# the first "endstream", so they hold the same bytes. When it is too long, MuPDF reads over that
+# word into the next objects, not always with a warning, and pypdf stops at it: see _decode.
 _WRONG_LENGTH = "PDF stream Length incorrect"
-
+_END = b"endstream"
 
 # What a font is made of: how its codes become characters, and the program that draws them.
 _FONT_PARTS = ("Encoding", "ToUnicode", "DescendantFonts", "CIDToGIDMap", "FontDescriptor",
@@ -69,6 +71,31 @@ def _first_visit(value: "mupdf.PdfObj", seen: set[int]) -> bool:
     return True
 
 
+def _complaints() -> set[str]:
+    """MuPDF's warnings since the last call. It folds one it has just given into "... repeated"."""
+    return {line for line in pymupdf.TOOLS.mupdf_warnings().splitlines() if not line.startswith("... repeated")}
+
+
+def _chunks(stream: "mupdf.FzStream") -> Iterator[bytes]:
+    """What is in a MuPDF stream, a piece at a time: one buffer, however long the stream is."""
+    size = 1 << 16
+    buffer = mupdf.fz_new_buffer(size)
+    _, start = mupdf.ll_fz_buffer_storage(buffer.m_internal)
+    view = mupdf.python_memoryview_from_memory(start, size, 0)
+    while got := mupdf.ll_fz_read(stream.m_internal, start, size):
+        yield bytes(view[:got])
+
+
+def _holds_end(chunks: Iterable[bytes]) -> bool:
+    """Is the word "endstream" anywhere in these pieces, or across two of them?"""
+    tail = b""
+    for chunk in chunks:
+        if _END in tail + chunk:
+            return True
+        tail = (tail + chunk)[1 - len(_END):]
+    return False
+
+
 class PageReading:
     """The checks for one document. A stream that several pages use is decoded once."""
 
@@ -77,19 +104,26 @@ class PageReading:
         self._decoded: dict[int, bool] = {}
         self._left = MAX_DECODED_BYTES
         self._entries_left = MAX_FONT_ENTRIES
+        self._harmless: set[str] = {_WRONG_LENGTH}  # _decode judges the streams these are about
+        try:  # MuPDF reads the page tree with the first page: what it says then is not about that page
+            mupdf.pdf_lookup_page_obj(self._pdf, 0)
+        except Exception as exc:
+            if not is_mupdf_error(exc):
+                raise
 
     def start(self) -> None:
-        """Call before a page's text is read: forget the warnings of everything before it."""
+        """Call before a page is loaded: forget the warnings of everything before it."""
         pymupdf.TOOLS.mupdf_warnings()
 
     def complete(self, page: "pymupdf.Page") -> bool:
-        """Call after the page's text has been read. False: some of the page was not read."""
-        warnings = pymupdf.TOOLS.mupdf_warnings()
-        if any(sign in warnings for sign in _GAVE_UP):
-            return False
+        """Call after the page's text has been read, and before anything else is done with it.
+        False: some of the page was not read. Any warning since start() counts. MuPDF has
+        hundreds, a list of the bad ones is never finished, and honest files give none here."""
+        heard = _complaints()  # first: the walk below makes warnings of its own
         try:
             obj = mupdf.pdf_lookup_page_obj(self._pdf, page.number)
-            return bool(mupdf.pdf_is_dict(obj)) and self._contents(obj) and self._resources(obj)
+            whole = bool(mupdf.pdf_is_dict(obj)) and self._contents(obj) and self._resources(obj)
+            return whole and not heard - self._harmless
         except Exception as exc:
             if is_mupdf_error(exc):  # MuPDF gives up on a broken object the first time it meets it
                 return False
@@ -247,15 +281,26 @@ class PageReading:
     def _decode(self, number: int) -> bool:
         """Run stream `number` through its filters to the end, a buffer at a time, keeping none
         of it. MuPDF does not raise for damaged data: it warns and stops early."""
-        pymupdf.TOOLS.mupdf_warnings()
-        stream = mupdf.pdf_open_stream_number(self._pdf, number)
-        while got := mupdf.fz_skip(stream, 1 << 16):
-            self._left -= got
+        _complaints()  # what came before is not about this stream
+        ended = _holds_end(self._within_limit(mupdf.pdf_open_stream_number(self._pdf, number)))
+        complaints = _complaints() - {_WRONG_LENGTH}
+        # "endstream" in what a stream decodes to is a word MuPDF stops at, without a warning, and
+        # other readers pass over. In the raw bytes it means that /Length is too long.
+        if self._left < 0 or ended or _holds_end(self._raw(number)):
+            return False
+        if complaints and any(self._raw(number)):
+            return False
+        # A stream of no bytes at all has nothing to lose, whatever its filter says about it, and
+        # says again when the page is read.
+        self._harmless |= complaints
+        return True
+
+    def _raw(self, number: int) -> Iterator[bytes]:
+        return _chunks(mupdf.pdf_open_raw_stream_number(self._pdf, number))
+
+    def _within_limit(self, stream: "mupdf.FzStream") -> Iterator[bytes]:
+        for chunk in _chunks(stream):
+            self._left -= len(chunk)
             if self._left < 0:
-                return False
-        complaints = [line for line in pymupdf.TOOLS.mupdf_warnings().splitlines()
-                      if line != _WRONG_LENGTH and not line.startswith("... repeated")]
-        if not complaints:
-            return True
-        # A stream of no bytes at all has nothing to lose, whatever its filter says about it.
-        return not mupdf.fz_skip(mupdf.pdf_open_raw_stream_number(self._pdf, number), 1)
+                return
+            yield chunk
