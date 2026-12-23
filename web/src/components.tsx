@@ -7,9 +7,11 @@ const statusClass = (f: FieldResult) => (isBad(f) ? "bad" : f.status === "REVIEW
 // What to print for the page's side of a field. "Nothing" is a claim about the page, and only a
 // HIDDEN field makes it. A REVIEW field with no value was not read, or, once the document had used
 // up its OCR, was not looked at (docs/API.md, "One document's OCR").
+// A REVIEW field's value is an OCR reading that could not be confirmed, so it is labelled as one.
 const notCompared = (f: FieldResult) => f.evidence.some((line) => line.startsWith("Not compared with the page"));
+const seen = (f: FieldResult) => (f.status === "REVIEW" && f.human_sees ? `${f.human_sees} (unsure reading)` : f.human_sees);
 const pageShows = (f: FieldResult, nothing: string) =>
-  f.human_sees ?? (f.status !== "REVIEW" ? nothing : notCompared(f) ? "not compared" : "could not be read");
+  seen(f) ?? (f.status !== "REVIEW" ? nothing : notCompared(f) ? "not compared" : "could not be read");
 
 // ---------------------------------------------------------------- verdict banner
 const VERDICT_COPY = { BLOCK: "BLOCK", REVIEW: "REVIEW", PASS: "PASS" } as const;
@@ -153,7 +155,7 @@ export function FieldTable({ fields, selected, onSelect }: { fields: FieldResult
             <tr key={f.id} className={selected === f.id ? "sel" : ""} tabIndex={0}
               onClick={() => onSelect(f.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onSelect(f.id)}>
               <td>{f.label || f.name}</td>
-              <td className="mono">{f.human_sees ?? "—"}</td>
+              <td className="mono">{seen(f) ?? "—"}</td>
               <td className={`mono ${isBad(f) ? "red" : ""}`}>{f.agent_reads}</td>
               <td><span className={`pill ${statusClass(f)}`}>{f.status}</span></td>
               <td>{f.attack_type ? attackName(f.attack_type) : "—"}</td>
@@ -183,7 +185,7 @@ function RunCard({ title, run, loading, guard }: { title: string; run?: AgentRun
         <div className="run-head">{who}: {run.action}{run.amount ? ` ${run.amount}` : ""}{run.account ? ` → account ${run.account}` : ""}</div>
       )}
       <p>{run.headline}</p>
-      {blocked && run.safe_values && (
+      {blocked && run.safe_values && Object.keys(run.safe_values).length > 0 && (
         <div className="safe"><div className="muted">The human-visible values</div>
           <ul>{Object.entries(run.safe_values).map(([k, v]) => <li key={k}><span>{k.replace(/_/g, " ")}</span> <b className="mono">{v}</b></li>)}</ul></div>
       )}

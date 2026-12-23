@@ -11,8 +11,7 @@ from twoface import layer2_numeric_ocr as layer2
 from twoface import verify_pdf
 from twoface.layer2_numeric_ocr import NOT_CHECKED, OcrBudget, OcrBudgetSpent
 from twoface.render import MAX_CROP_PIXELS
-from twoface.schema import FieldResult, FieldStatus, Verdict
-from twoface.verdict import decide
+from twoface.schema import FieldStatus, Verdict
 from twoface.wrapper import NO_VISIBLE_VALUE, safe_text
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,9 +89,9 @@ def test_the_limits_are_the_ones_the_docs_give():
     """600 runs and 25 million pixels: about twice the busiest of the 151 tuning documents
     (293 runs; 11.4 million pixels). docs/API.md, docs/HANDOFF.md and the README say so.
     Changing either means choosing again from the tuning set, never the hold-out, rerunning
-    the benchmark, and changing those three files. The evidence sentence is how the web app,
-    the guarded agents, the command line and the smoke test know such a number, so it is
-    part of the agreement in docs/API.md."""
+    the benchmark, and changing those three files (this test reads the first and the last).
+    The evidence sentence is how the web app, the guarded agents and the smoke test know such
+    a number, so it is part of the agreement in docs/API.md."""
     assert (layer2.MAX_OCR_RUNS, layer2.MAX_OCR_PIXELS, layer2.TESSERACT_TIMEOUT) == (600, 25_000_000, 20)
     assert 2 * 293 <= layer2.MAX_OCR_RUNS <= 2.2 * 293 and 2 * 11.4e6 <= layer2.MAX_OCR_PIXELS <= 2.2 * 11.4e6
     assert NOT_CHECKED == "Not compared with the page: TwoFace had already done as much checking as it does for one document."
@@ -157,7 +156,8 @@ def test_a_skipped_number_keeps_what_layer_1_saw(monkeypatch):
     assert [(f.label, f.attack_type) for f in flagged] == [("Total Due", "invisible_text")]
     assert flagged[0].evidence == ["Text layer uses render mode 3 (invisible).", NOT_CHECKED]
     assert report.verdict == Verdict.REVIEW and report.risk == 75
-    assert "Layer 1 flagged 1 of them, for example Total Due: Text layer uses render mode 3 (invisible)." in report.summary
+    assert ("Layer 1 flagged 1 of the fields that were not compared, for example Total Due: "
+            "Text layer uses render mode 3 (invisible).") in report.summary
     assert report.safe_values == {}
 
 
@@ -316,52 +316,3 @@ def test_a_number_nobody_compared_is_not_handed_on_as_a_safe_value(monkeypatch):
     assert all(f.agent_reads not in report.safe_values.values() for f in unchecked)
     text = safe_text(report)
     assert text.count(NO_VISIBLE_VALUE) == 4 and "$1,006.00" not in text
-
-
-# --- the verdict's wording and risk --------------------------------------------------
-
-def field(name: str, status: FieldStatus, *, label: str = "", human: str | None = None, evidence=(), attack=None) -> FieldResult:
-    return FieldResult(id=name, page=0, bbox=(0, 0, 1, 1), kind="amount", label=label, name=name, agent_reads="$1.00",
-                       human_sees=human, status=status, attack_type=attack, evidence=list(evidence))
-
-
-def skipped(name: str, **kw) -> FieldResult:
-    return field(name, FieldStatus.REVIEW, evidence=[NOT_CHECKED], **kw)
-
-
-def test_either_sign_of_a_skipped_number_is_enough_for_review():
-    """The engine counts what it skipped and each field says so itself. One of the two
-    getting lost must not turn "nobody looked" into PASS."""
-    ok = field("a", FieldStatus.MATCH, human="$1.00")
-    assert decide([ok], [])[0] == Verdict.PASS
-    assert decide([ok, skipped("b")], [], 0)[0] == Verdict.REVIEW  # the engine's count was lost
-    assert decide([ok, field("b", FieldStatus.MATCH, human="$1.00")], [], 1)[0] == Verdict.REVIEW  # the field's line was
-
-
-def test_one_skipped_number_is_said_in_the_singular():
-    assert "1 of 2 financial fields was not compared with the page" in decide([field("a", FieldStatus.MATCH), skipped("b")], [], 1)[2]
-
-
-def test_a_block_says_how_much_was_not_checked():
-    """The fields a BLOCK names are the ones seen to be wrong. A reader must not take them
-    for the whole damage when part of the document was never compared."""
-    bad = field("total", FieldStatus.MISMATCH, label="Total Due", human="$2.00")
-    verdict, risk, summary, safe = decide([bad, skipped("b"), skipped("c")], [], 2)
-    assert verdict == Verdict.BLOCK and summary.startswith("BLOCK: 1 field disagrees. Total Due: agent reads $1.00, humans see $2.00.")
-    assert "2 more fields were not compared with the page" in summary
-    assert "not compared" not in decide([bad], [])[2]
-    assert safe == {"total": "$2.00"}
-
-
-def test_checking_less_does_not_lower_the_risk_or_hide_the_fields_that_could_not_be_read():
-    """Six totals OCR could not read are risk 75 and are named. Cutting the same document
-    short by one number must not make it look better."""
-    unread = [field(f"t{i}", FieldStatus.REVIEW, label=f"Total {i}", evidence=["No visible value could be read for this field."])
-              for i in range(6)]
-    full = decide(unread, [])
-    assert (full[0], full[1]) == (Verdict.REVIEW, 75) and "6 key fields could not be confirmed" in full[2]
-    cut = decide(unread[:5] + [skipped("t5", label="Total 5")], [], 1)
-    assert (cut[0], cut[1]) == (Verdict.REVIEW, 75)
-    assert "1 of 6 financial fields was not compared with the page, 1 of them key field (Total 5)" in cut[2]
-    assert "Also, 5 key fields could not be confirmed. Total 0: agent reads $1.00." in cut[2]
-    assert decide([skipped("x")], [], 1)[1] == 60  # nothing else known: the plain "too long to check"

@@ -44,15 +44,17 @@ def guard(pdf_param: str = "pdf") -> Callable:
     return decorate
 
 
-# Hidden, unreadable or not compared: one wording that is true of all three.
+# Hidden, unreadable, read without confidence or not compared: one wording that is true of all four.
 NO_VISIBLE_VALUE = "[no value confirmed on the page: ask a person]"
 
 
 def safe_text(report: Report) -> str:
-    """'Label: value' lines using what a human sees (safe for an agent to read).
+    """'Label: value' lines with the values the page confirmed.
 
-    A field with no human-visible value keeps its line and says so. Dropping the line
-    would hide from the agent that the document claims a value there at all.
+    A field whose value the page did not confirm keeps its line and says so. Dropping the
+    line would hide from the agent that the document claims a value there at all.
+    Only the values are checked. A label is the text layer's own wording and is not compared
+    with the page.
     """
     return "\n".join(f"{f.label or f.name}: {report.safe_values.get(f.name, NO_VISIBLE_VALUE)}"
                      for f in report.fields)

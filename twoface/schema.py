@@ -77,7 +77,9 @@ class FieldResult(BaseModel):
     agent_reads: str = Field(description="What a text-layer AI agent extracts.")
     human_sees: Optional[str] = Field(
         description="What the rendered page shows. None = no value to give: nothing is visible "
-        "(HIDDEN), or the page could not be read or was not compared (REVIEW; `evidence` says which)."
+        "(HIDDEN), or the page could not be read or was not compared (REVIEW; `evidence` says which). "
+        "On a REVIEW field a value here is an OCR reading that could not be confirmed: evidence for "
+        "a person, not a value to act on."
     )
     status: FieldStatus
     attack_type: Optional[str] = Field(default=None, description="Primary technique (a key of ATTACK_TYPES).")
@@ -103,9 +105,10 @@ class Report(BaseModel):
     fields: list[FieldResult]
     findings: list[Finding]
     safe_values: dict[str, str] = Field(
-        description="name -> the value a human sees (the agent's value when they MATCH). A field "
-        "with no human-visible value (HIDDEN, or OCR couldn't read it) is left out, never filled "
-        "with the agent's value."
+        description="name -> the value the page confirmed: MATCH and MISMATCH fields only (for a "
+        "MISMATCH, what the page shows). A field the page did not confirm is left out, never filled "
+        "with the agent's value: HIDDEN, and every REVIEW field (unread, read without confidence, or "
+        "not compared). Empty when OCR is switched off."
     )
     layers_used: list[str] = Field(description='e.g. ["layer1", "layer2"].')
     timings_ms: dict[str, float] = Field(default_factory=dict)

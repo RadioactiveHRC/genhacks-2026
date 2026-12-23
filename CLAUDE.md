@@ -42,7 +42,7 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - With no key, return REVIEW.
 4. `reconcile.py`: **zero-tolerance** comparison for numeric and account fields. Per-field result:
    `{name, human_sees, agent_reads, status: MATCH|MISMATCH|HIDDEN|REVIEW, attack_type, bbox, page}`
-5. `verdict.py`: PASS / REVIEW / BLOCK, a risk score 0–100, and `safe_values` built from what humans see.
+5. `verdict.py`: PASS / REVIEW / BLOCK, a risk score 0–100, and `safe_values`: only values the page confirmed (the value of a MATCH, and what the page shows for a MISMATCH). HIDDEN and REVIEW fields are left out.
    - BLOCK if any field is MISMATCH or HIDDEN (confirmed, any field).
    - REVIEW only if a **decision-critical** field (total/due/balance/net/gross/pay/amount labels, bank account, routing) can't be confirmed. Unconfirmed OCR wobble on minor fields (line items) is listed but doesn't stop the agent.
    - REVIEW also when any number was not compared because the document had used up its OCR (see Layer 2). Never PASS: a document must not pass because it costs too much to check.

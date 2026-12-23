@@ -5,9 +5,12 @@ before an agent acts on it.
 
 Tool: `verify_financial_pdf(path=None, pdf_base64=None) -> dict` (the `Report`, see `twoface/schema.py`).
 Call it before paying an invoice or approving a loan from a PDF. Act only on `verdict == "PASS"`;
-otherwise use `safe_values` (what a human sees) or ask a person. A field that is missing from
-`safe_values` was not confirmed on the page (hidden, OCR couldn't read it, or the document had
-used up its OCR before that field's turn): ask a person for it.
+otherwise use `safe_values` or ask a person. `safe_values` holds each value the page confirmed:
+the value itself where text and page agree, and what the page shows where they disagree. A field
+that is missing from it was not confirmed (hidden, OCR couldn't read it or wasn't sure of its
+reading, or the document had used up its OCR before that field's turn): ask a person for it.
+On such a field `human_sees`, when it is not null, is only OCR's unconfirmed reading. It can be
+far from what is printed, so don't act on it.
 
 Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
 
@@ -20,14 +23,13 @@ Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
       "args": ["-m", "mcp_server.server"],
       "env": {
         "PYTHONPATH": "/path/to/genhacks-2026",
-        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-        "TMPDIR": "/private/tmp"
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
       }
     }
   }
 }
 ```
-Use the Python you installed `requirements.txt` into (here, a venv in the repo). `PYTHONPATH` lets `-m mcp_server.server` find the code whichever folder the app starts the server in. An app started from the Dock doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it, OCR can't run and no field can be confirmed: a PDF with a total, balance or account field comes back REVIEW, and a PDF without one comes back PASS unchecked. On a Mac, set `TMPDIR` as well: a client built on the official MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` on, so the server has no `TMPDIR` and Python puts Tesseract's temp image under `/tmp`. Tesseract's image library looks for `/tmp` files in a different folder on a Mac, so every crop comes back unreadable, with the same result. `/private/tmp` is the same folder under a name it leaves alone.
+Use the Python you installed `requirements.txt` into (here, a venv in the repo). `PYTHONPATH` lets `-m mcp_server.server` find the code whichever folder the app starts the server in. An app started from the Dock doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it nothing is checked: every call returns an error that says the `tesseract` program cannot be run. It does not come back as a verdict, because a REVIEW or a PASS would look like an answer about the file. No `TMPDIR` is needed. A client built on the official MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` on, so Python puts Tesseract's temp image under `/tmp`, and on a Mac Tesseract's image library looks for `/tmp` files in a different folder. TwoFace sees that and uses `/private/tmp`, the same folder under a name the library leaves alone (`tests/engine/test_macos.py`).
 
 ## Claude Code
 ```bash

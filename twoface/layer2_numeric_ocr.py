@@ -68,9 +68,14 @@ def _keep_tesseract_temp_files_findable() -> None:
     """
     if sys.platform != "darwin":
         return
+    unset = tempfile.tempdir is None
     tmp = tempfile.gettempdir()
     if tmp == "/tmp" or tmp.startswith("/tmp/"):  # the only paths Leptonica rewrites
         tempfile.tempdir = os.path.realpath(tmp)
+    elif unset:
+        # gettempdir() remembers its answer. Nothing needed changing, so forget it again: a
+        # program that sets TMPDIR after importing twoface is still obeyed.
+        tempfile.tempdir = None
 
 
 _keep_tesseract_temp_files_findable()
@@ -427,6 +432,9 @@ def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult, budget: Opti
     except OcrBudgetSpent:
         return not_checked()
     except Exception:
-        pass
+        # Tesseract crashed part-way through the second look. The first reading stands as it
+        # was, unconfirmed, and the engine must hear about the failure: without it, a number
+        # under a minor label went through as PASS.
+        first.error = True
     first.alt_values = alts
     return first
