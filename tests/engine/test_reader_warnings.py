@@ -165,6 +165,16 @@ def test_a_warning_while_the_page_is_loaded_counts(monkeypatch):
     assert unread(1) not in assert_not_passed(two_pages(), page=2).summary
 
 
+def test_a_warning_about_a_font_does_not_depend_on_what_was_read_before():
+    """A font written inline is the same font to MuPDF in every document. Left in its store by one,
+    it was not loaded again for the next, so there was no warning and the verdict was PASS."""
+    data = page_of(stream(CLEAN), resources=b"/Resources<</Font<</F1<</Type/Font>>>>>>")
+    with pymupdf.open(stream=data, filetype="pdf") as doc:
+        doc[0].get_text()
+        for _ in range(2):
+            assert_not_passed(data)
+
+
 def test_a_warning_about_one_page_is_not_blamed_on_a_stream_that_another_shares(monkeypatch):
     real = pymupdf.Document.__getitem__
 

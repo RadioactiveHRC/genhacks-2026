@@ -10,12 +10,20 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 * an entry of its /Contents, or an XObject it names, does not lead to a stream;
 * an XObject it names is one MuPDF skips: neither a picture nor a form it draws;
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
-* MuPDF gives any warning while the page is loaded and its text is read: it names what it skips,
-  cuts short or replaces with a stand-in. Only a /Length that is too short is let through;
-* one of those streams holds the word "endstream": MuPDF stops there, and other readers go on;
 * a font it names, or a part of one, cannot be loaded or does not decode;
+* one of those streams, as stored or decoded, holds the word "endstream": MuPDF stops there and
+  other readers go on, or its /Length is too long and MuPDF was given more than the stream;
+* MuPDF gives any warning while the page is loaded, checked and its text is read: it names what
+  it skips, cuts short or replaces with a stand-in. Two are let through: a /Length that is too
+  short, and what a filter says about a stream of no bytes;
 * the page tree holds a page that MuPDF does not load in its place: MuPDF goes by the tree's
-  /Count, and other readers walk its /Kids.
+  /Count, and other readers walk its /Kids. A tree too big to walk leaves every page unread;
+* one of its streams would cost too much to decode (_plain_filters, and the limits below), or
+  MuPDF gives up while the page is checked. Such a page is not read or drawn at all, so none of
+  its numbers are in the report.
+
+What this cannot see: a fault MuPDF does not warn about, or a file that two readers understand
+differently without any fault.
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ from typing import Iterable, Iterator
 import pymupdf
 from pymupdf import mupdf
 
-from .render import is_mupdf_error
+from .render import free_pdf_cache, is_mupdf_error
 
 # How much all the content streams of one document may decode to. A flate stream can grow a
 # thousandfold, and a form that nothing draws is decoded here and nowhere else.
@@ -136,7 +144,10 @@ class PageReading:
                 raise
 
     def start(self) -> None:
-        """Call before a page is loaded: forget the warnings of everything before it."""
+        """Call before a page is loaded: forget the warnings of everything before it, and what
+        MuPDF has loaded. It warns about a font when it loads it, and not when it finds the same
+        font in its store, where another document can have left it."""
+        free_pdf_cache()
         pymupdf.TOOLS.mupdf_warnings()
 
     def may_be_read(self, page: "pymupdf.Page") -> bool:
