@@ -29,13 +29,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements*.txt
+          cache-dependency-path: |
+            requirements*.txt
+            constraints.txt
       - name: Install Tesseract (the only OCR we use)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends tesseract-ocr
           tesseract --version 2>&1 | head -1
-      - run: pip install -r requirements-dev.txt
+      - run: pip install -c constraints.txt -r requirements-dev.txt
       - run: pytest
 
   docker-512m:
@@ -46,6 +48,28 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build the image (the Dockerfile Deployxa uses)
         run: docker build -t twoface .
+      - name: The image holds exactly the versions constraints.txt pins
+        run: |
+          docker run --rm twoface pip freeze --all > freeze.txt
+          python3 - <<'EOF'
+          import re, sys
+
+          def pins(path):
+              found = {}
+              for line in open(path):
+                  line = line.strip()
+                  if line and not line.startswith("#"):
+                      name, _, version = line.partition("==")
+                      found[re.sub(r"[-_.]+", "-", name).lower()] = version
+              return found
+
+          pinned, installed = pins("constraints.txt"), pins("freeze.txt")
+          bad = [f"{name}: installed {version or '(not a plain version)'}, pinned {pinned.get(name, '(nothing)')}"
+                 for name, version in installed.items()
+                 if name not in {"pip", "setuptools", "wheel"} and pinned.get(name) != version]
+          print("\n".join(bad) or f"all {len(installed)} installed packages match")
+          sys.exit(1 if bad or not installed else 0)
+          EOF
       - name: Start it with a hard 512 MB limit and no swap
         run: |
           docker run -d --name twoface --memory=512m --memory-swap=512m -p 8000:8000 twoface
@@ -54,7 +78,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install httpx pymupdf
+      - run: pip install -c constraints.txt httpx pymupdf
       - name: Smoke test (cold burst, every P0 check, hostile uploads)
         run: python scripts/smoke.py http://localhost:8000 --burst --hostile --json smoke.json
       - name: Memory evidence (fails on any OOM kill, including Tesseract's)
@@ -92,7 +116,7 @@ jobs:
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           base="${{ github.event.pull_request.base.sha || github.event.before }}"
-          if git diff --name-only "$base" HEAD | grep -qE '^(twoface|attacks|eval)/|^(requirements\.txt|Dockerfile)$'; then
+          if git diff --name-only "$base" HEAD | grep -qE '^(twoface|attacks|eval)/|^(requirements\.txt|constraints\.txt|Dockerfile)$'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"; echo "No engine changes, so the benchmark is skipped." >> "$GITHUB_STEP_SUMMARY"
@@ -102,11 +126,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements*.txt
+          cache-dependency-path: |
+            requirements*.txt
+            constraints.txt
       - name: Fetch the real benign PDFs (dev set and held-out set)
         if: steps.changed.outputs.run == 'true'
         run: |
-          pip install -r requirements.txt
+          pip install -c constraints.txt -r requirements.txt
           python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
       - name: Build the corpus and run the eval inside the image at 512 MB
         if: steps.changed.outputs.run == 'true'

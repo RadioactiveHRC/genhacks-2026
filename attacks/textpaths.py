@@ -13,10 +13,17 @@ from fontTools.pens.basePen import BasePen
 from fontTools.ttLib import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
+from attacks.fonts import FONT_LOCK
+
 
 @lru_cache(maxsize=8)
 def _load_font(font_path: str) -> TTFont:
-    """Open a TTF once; opening is slow and we call this per glyph."""
+    """Open a TTF once; opening is slow and we call this per glyph.
+
+    Every thread gets the SAME object, and fontTools reads each table the first time it is
+    asked for: a second thread that asks during that read gets a half-read table (KeyError,
+    AttributeError). So callers hold FONT_LOCK for as long as they use the font.
+    """
     return TTFont(font_path)
 
 
@@ -55,10 +62,11 @@ def _glyph_name(font: TTFont, ch: str) -> str:
 
 def text_width(text: str, font_path: str, size: float) -> float:
     """Width in points of `text`, using plain advance widths (no kerning)."""
-    font = _load_font(font_path)
-    scale = size / font["head"].unitsPerEm
-    hmtx = font["hmtx"]
-    return sum(hmtx[_glyph_name(font, ch)][0] for ch in text) * scale
+    with FONT_LOCK:
+        font = _load_font(font_path)
+        scale = size / font["head"].unitsPerEm
+        hmtx = font["hmtx"]
+        return sum(hmtx[_glyph_name(font, ch)][0] for ch in text) * scale
 
 
 def draw_text_as_paths(
@@ -71,16 +79,17 @@ def draw_text_as_paths(
     fill: tuple[float, float, float] = (0, 0, 0),
 ) -> None:
     """Draw `text` at baseline (x, y) as filled glyph outlines."""
-    font = _load_font(font_path)
-    glyph_set = font.getGlyphSet()
-    scale = size / font["head"].unitsPerEm
-    hmtx = font["hmtx"]
-    path = c.beginPath()
-    pen_x = x
-    for ch in text:
-        name = _glyph_name(font, ch)
-        glyph_set[name].draw(_ReportlabPen(glyph_set, path, pen_x, y, scale))
-        pen_x += hmtx[name][0] * scale  # advance to the next glyph
+    path = c.beginPath()  # belongs to this canvas only, so it needs no lock
+    with FONT_LOCK:
+        font = _load_font(font_path)
+        glyph_set = font.getGlyphSet()
+        scale = size / font["head"].unitsPerEm
+        hmtx = font["hmtx"]
+        pen_x = x
+        for ch in text:
+            name = _glyph_name(font, ch)
+            glyph_set[name].draw(_ReportlabPen(glyph_set, path, pen_x, y, scale))
+            pen_x += hmtx[name][0] * scale  # advance to the next glyph
     c.saveState()  # keep our colour change from leaking into later drawing
     c.setFillColorRGB(*fill)
     c.drawPath(path, stroke=0, fill=1, fillMode=1)  # 1 = non-zero winding (TrueType)

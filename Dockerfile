@@ -1,5 +1,9 @@
+# Both base images are pinned by digest, so a rebuild cannot move to a newer one on its own.
+# Each digest is the tag's multi-architecture index (amd64 and arm64), as Docker Hub's registry
+# served it on 2026-12-22 and as CI run 50920809682 resolved it.
+
 # Stage 1: build the web app.
-FROM node:22-slim AS web
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
@@ -7,15 +11,15 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: API + built web, small enough for a 512 MB container.
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 # Tesseract binary only (English model included); clean apt lists to keep the image small.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir -c constraints.txt -r requirements.txt
 COPY twoface/ twoface/
 COPY attacks/ attacks/
 COPY agents/ agents/
@@ -34,4 +38,10 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
 # nothing, and concurrent requests would otherwise each start one OpenMP thread per CPU.
 # Tesseract's docs recommend this setting whenever several Tesseract processes run at once.
 ENV OMP_THREAD_LIMIT=1
+# Give big blocks of memory back to the system when they are freed. Left alone, glibc raises
+# its own threshold to the size of the biggest block freed so far (up to 32 MB): after the
+# first 25 MB page picture, later ones are cut from the heap and stay with the process. A set
+# value switches that off: a block of 1 MB or more that the heap cannot supply from what it
+# already holds gets a mapping of its own, and that goes back to the system when it is freed.
+ENV MALLOC_MMAP_THRESHOLD_=1048576
 CMD sh -c "uvicorn twoface.api:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"

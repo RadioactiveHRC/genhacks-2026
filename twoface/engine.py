@@ -1,26 +1,31 @@
 """Entry point of the detector: verify_pdf(source) -> Report.
 
 One page at a time (512 MB budget): tokens -> Layer 1 -> OCR crops -> reconcile,
-then the page is released before the next one.
+then the page and what MuPDF decoded for it are released before the next one.
 
-Env TWOFACE_LAYERS: "1" = structural only, "1,2" = + OCR, "1,2,3" (default) = + vision.
+Env TWOFACE_LAYERS: 1, 2 and 3 separated by commas. "1" = structural only, "1,2" = + OCR,
+"1,2,3" (default) = + vision. Layer 1 always runs and 3 brings 2 along, so "2" means "1,2".
+Anything else is an error (SettingError): a typo must not switch a layer off quietly. So is
+OCR switched on with no tesseract program to run.
 """
 
 from __future__ import annotations
 
 import os
 import resource
+import sys
 import time
 from typing import Callable, Optional, Union
 
 import pymupdf
 
 from . import layer3_vision
-from .errors import NotAPDF, PDFTooLarge, TooManyPages
+from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
-from .layer2_numeric_ocr import read_candidate, reread
+from .layer2_numeric_ocr import read_candidate, reread, require_tesseract
 from .reconcile import reconcile_field
+from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
@@ -59,14 +64,48 @@ def _open(data: bytes) -> "pymupdf.Document":
     return doc
 
 
-def _layers() -> set[str]:
-    raw = os.environ.get("TWOFACE_LAYERS", "1,2,3")
-    return {p.strip() for p in raw.split(",") if p.strip()} or {"1", "2", "3"}
+LAYERS = ("1", "2", "3")
+
+
+def active_layers() -> set[str]:
+    """The layers that TWOFACE_LAYERS asks for; all three when it is unset or empty.
+
+    A value we do not know is an error. It used to be dropped: "12" (a missing comma) left
+    no layer 2 in the set, so OCR never ran, and nothing said so.
+    """
+    raw = os.environ.get("TWOFACE_LAYERS", "")
+    asked = {part.strip() for part in raw.split(",") if part.strip()}
+    unknown = sorted(asked - set(LAYERS))
+    if unknown:
+        raise SettingError(f"TWOFACE_LAYERS={raw!r} is not understood ({', '.join(map(repr, unknown))}). "
+                           'Use 1, 2 and 3 separated by commas, for example "1,2".')
+    return asked or set(LAYERS)
+
+
+def layers_in_use(use_vision: Optional[bool] = None) -> list[str]:
+    """What a check runs right now, in the words of Report.layers_used.
+
+    Layer 1 always runs. Layer 3 needs layer 2's crops, so asking for 3 brings 2 along, and
+    3 itself runs only when a vision provider and its key are set. A layer that is asked for
+    and cannot run is an error (SettingError), never a layer quietly left out.
+    """
+    layers = active_layers()
+    ocr = "2" in layers or "3" in layers
+    if ocr:
+        require_tesseract()
+    vision = "3" in layers and use_vision is not False and layer3_vision.available()
+    return ["layer1"] + (["layer2"] if ocr else []) + (["layer3"] if vision else [])
+
+
+def _megabytes(ru_maxrss: int, platform: str) -> float:
+    """getrusage's peak in megabytes. Linux counts it in kilobytes and macOS in bytes; read as
+    kilobytes everywhere, a Mac reported 1024 times too much."""
+    return ru_maxrss / (1024.0 * 1024.0 if platform == "darwin" else 1024.0)
 
 
 def _peak_rss_mb() -> float:
-    kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    return round(kb / 1024.0, 1)  # Linux reports KB
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return round(_megabytes(peak, sys.platform), 1)
 
 
 def _disagrees(cand, ocr) -> bool:
@@ -99,6 +138,8 @@ def verify_pdf(
     max_bytes: int = 5 * 1024 * 1024,
 ) -> Report:
     t_start = time.perf_counter()
+    used = layers_in_use(use_vision)  # first: a wrong setting is reported whatever the file is
+    run_ocr, vision_on = "layer2" in used, "layer3" in used
     data, path_name = _load(source, max_bytes)
     doc = _open(data)
     try:
@@ -107,9 +148,6 @@ def verify_pdf(
         if doc.page_count == 0:
             raise NotAPDF("PDF has no pages")
 
-        layers = _layers()
-        run_ocr = "2" in layers or "3" in layers
-        vision_on = "3" in layers and use_vision is not False and layer3_vision.available()
         timings = {"tokens": 0.0, "layer1": 0.0, "layer2": 0.0, "layer3": 0.0}
 
         def timed_vision(png: bytes, kind: str) -> Optional[str]:
@@ -160,11 +198,11 @@ def verify_pdf(
                     fd.bbox = _to_display(page, fd.bbox)
             fields.extend(page_fields)
             findings.extend(page_findings)
+            free_pdf_cache()  # so a document never holds the decoded pictures of more than one page
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields])):
             f.name = n
         verdict, risk, summary, safe = decide(fields, findings)
-        used = ["layer1"] + (["layer2"] if run_ocr else []) + (["layer3"] if vision_on else [])
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",
@@ -172,5 +210,10 @@ def verify_pdf(
             safe_values=safe, layers_used=used,
             timings_ms={k: round(v, 1) for k, v in timings.items()}, peak_rss_mb=_peak_rss_mb(),
         )
+    except Exception as exc:
+        if is_mupdf_error(exc):  # the file opened, but MuPDF could not get through its pages
+            raise NotAPDF("That PDF could not be read.") from exc
+        raise
     finally:
         doc.close()
+        free_pdf_cache()  # closing the document does not empty MuPDF's store
