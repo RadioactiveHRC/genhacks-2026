@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import resource
 import sys
+import threading
 import time
 from typing import Callable, Optional, Union
 
@@ -130,6 +131,16 @@ def _to_display(page: "pymupdf.Page", bbox: Box) -> tuple[float, float, float, f
     return (float(r.x0), float(r.y0), float(r.x1), float(r.y1))
 
 
+# One document at a time, whoever calls. PyMuPDF is not thread-safe, and two documents at once
+# do not fit in 512 MB. twoface/api.py holds its own lock around more than this call (the
+# upload and the previews too), always taken before this one. The MCP server and @guard had
+# none, and an MCP server runs each tool call on its own worker thread. The turn includes
+# Layer 3's network call: letting go there would let a second document in beside an open one.
+# It does not survive os.fork(): a child forked while another thread is checking can never
+# take it. Nothing here forks (the upload sandbox and Tesseract are started as new programs).
+_one_document = threading.RLock()
+
+
 def verify_pdf(
     source: PdfSource,
     *,
@@ -138,6 +149,12 @@ def verify_pdf(
     max_pages: int = 5,
     max_bytes: int = 5 * 1024 * 1024,
 ) -> Report:
+    with _one_document:  # the wait is not counted in the report's timings
+        return _verify(source, filename, use_vision, max_pages, max_bytes)
+
+
+def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[bool],
+            max_pages: int, max_bytes: int) -> Report:
     t_start = time.perf_counter()
     used = layers_in_use(use_vision)  # first: a wrong setting is reported whatever the file is
     run_ocr, vision_on = "layer2" in used, "layer3" in used

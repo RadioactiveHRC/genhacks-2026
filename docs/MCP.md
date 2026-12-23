@@ -31,7 +31,7 @@ Run it by hand (stdio): `python -m mcp_server.server` from the repo root.
   }
 }
 ```
-Use the Python you installed `requirements.txt` into (here, a venv in the repo). `PYTHONPATH` lets `-m mcp_server.server` find the code whichever folder the app starts the server in. An app started from the Dock doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it nothing is checked: every call returns an error that says the `tesseract` program cannot be run. It does not come back as a verdict, because a REVIEW or a PASS would look like an answer about the file. No `TMPDIR` is needed. A client built on the official MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` on, so Python puts Tesseract's temp image under `/tmp`, and on a Mac Tesseract's image library looks for `/tmp` files in a different folder. TwoFace sees that and uses `/private/tmp`, the same folder under a name the library leaves alone (`tests/engine/test_macos.py`).
+Use the Python you installed `requirements.txt` into (here, a venv in the repo). `PYTHONPATH` lets `-m mcp_server.server` find the code whichever folder the app starts the server in. An app started from the Dock doesn't get your shell's `PATH`, so `PATH` must include the folder that holds `tesseract` (`which tesseract`; Homebrew uses `/opt/homebrew/bin` on Apple-silicon Macs). Without it the server does not start: it stops and says that the `tesseract` program cannot be run (see the end of this page). That is on purpose: started anyway, every call would return an error. No `TMPDIR` is needed. A client built on the official MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` on, so Python puts Tesseract's temp image under `/tmp`, and on a Mac Tesseract's image library looks for `/tmp` files in a different folder. TwoFace sees that and uses `/private/tmp`, the same folder under a name the library leaves alone (`tests/engine/test_macos.py`).
 
 ## Claude Code
 ```bash
@@ -47,3 +47,11 @@ The tool returns, abbreviated:
  "safe_values": {"total_due": "$4,200.00"}}
 ```
 Errors (bad path, not a PDF, too large) come back as `{"error": "..."}`.
+
+Two calls at once take turns: the engine checks one document at a time (PyMuPDF is not
+thread-safe, and two documents at once do not fit in 512 MB). A turn includes Layer 3's call to
+the vision provider, if one is set: up to 20 s for each call, and the next document waits.
+
+A wrong setting stops the server when it starts: a `TWOFACE_LAYERS` it does not understand, or
+OCR switched on with no `tesseract` program on `PATH`. The reason is on stderr, which an MCP
+client shows in its server log. Started anyway, every call would fail one by one.

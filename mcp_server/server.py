@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import sys
 from typing import Optional
 
 from mcp.server.mcpserver import MCPServer
 
-from twoface.engine import verify_pdf
-from twoface.errors import TwoFaceError
+from twoface.engine import layers_in_use, verify_pdf
+from twoface.errors import SettingError, TwoFaceError
 
 mcp = MCPServer("twoface")
 
@@ -33,9 +34,24 @@ def verify_financial_pdf(path: Optional[str] = None, pdf_base64: Optional[str] =
     try:
         source = path if path else base64.b64decode(pdf_base64 or "", validate=False)
         return verify_pdf(source).model_dump(mode="json")
+    except SettingError as e:
+        # Not the file's fault. Say so, or an agent reads "error" as "this PDF is bad".
+        return {"error": f"TwoFace is not set up correctly, so nothing was checked: {e}"}
     except (TwoFaceError, binascii.Error, ValueError) as e:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-if __name__ == "__main__":
+def main() -> None:
+    # The same rule as the web API and the command line: a TWOFACE_LAYERS we do not understand,
+    # or OCR switched on with no Tesseract to run, stops the start with the reason. Started
+    # anyway, every call would fail one by one. stdout belongs to the protocol, so the reason
+    # goes to stderr, where an MCP client's log shows it.
+    try:
+        layers_in_use()
+    except SettingError as e:
+        sys.exit(f"twoface MCP server not started: {e}")
     mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
