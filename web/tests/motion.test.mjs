@@ -67,7 +67,7 @@ test("the dots are the benchmark's own counts", async () => {
 test("the three limitations are all still on the page", async () => {
   const { HowItWorks } = await load("Pages.tsx");
   const html = renderToStaticMarkup(h(HowItWorks));
-  for (const line of ["Conventional forgery: if both the pixels and the text layer are edited, the two faces agree.",
+  for (const line of ["Conventional forgery (both the pixels and the text layer edited).",
     "Severely degraded or low-DPI scans.", "Vision-only pipelines that never read the text layer."]) assert.ok(html.includes(`<li>${line}</li>`), line);
 });
 
@@ -98,7 +98,7 @@ test("nothing is slower than 600 ms except the hero and the loading loop", () =>
 
 test("only loading states loop", () => {
   const looping = [...motion.matchAll(/([^{}]+)\{[^{}]*\binfinite\b/g)].map((m) => m[1].trim());
-  assert.deepEqual(looping.sort(), [".scan-beam", ".scan-layers li", ".sk-line", ".spinner"]);
+  assert.deepEqual(looping.sort(), [".scan-beam", ".scan-layers b::before", ".sk-line", ".spinner"]);
 });
 
 test("an entrance that never runs leaves its content visible", () => {
@@ -109,4 +109,32 @@ test("reduced motion switches everything off and hides nothing", () => {
   const block = motion.slice(motion.indexOf("@media (prefers-reduced-motion: reduce)"), motion.indexOf("@media print"));
   assert.match(block, /\*, \*::before, \*::after \{ animation: none !important; transition: none !important; \}/);
   assert.match(block, /\.reveal\.waiting \{ opacity: 1; transform: none; \}/);
+});
+
+// ---------------------------------------------------------------- interrupted states
+// There is no browser here, so these read the source for the line that keeps each state honest.
+test("on a phone, switching faces does not make the boxes wait and fade in again", () => {
+  assert.match(motion, /\.fresh \.switched \.box \{ animation: none; \}/);
+  assert.match(read("components.tsx"), /setFace\(f\); setSwitched\(true\);/);
+});
+
+test("an answer about a document the visitor has left is dropped", () => {
+  const app = read("App.tsx");
+  assert.match(app, /if \(id === requestId\.current\) setRuns\(/);
+  assert.match(app, /if \(id === requestId\.current\) setAgentError\(/);
+  assert.match(app, /await run\(false, id\); await run\(true, id\);/);
+});
+
+test("a refused file takes the last document's verdict off the screen", () => {
+  const refuse = read("App.tsx").match(/file\.size > MAX_BYTES\) \{([\s\S]*?)return;/)[1];
+  assert.match(refuse, /requestId\.current\+\+; setSource\(null\); setData\(null\); setLoading\(false\);/);
+});
+
+test("a page change never leaves keyboard focus on nothing", () => {
+  assert.match(read("App.tsx"), /document\.activeElement === document\.body\) main\.current\?\.focus\(/);
+});
+
+test("a count in the hero never runs into its label, and the total fits the narrowest phone", () => {
+  assert.match(motion, /\.proof \.count-live \{ left: auto; right: 0; \}/);
+  assert.match(css, /@media \(max-width: 359px\) \{ \.sheet-total dd \{ font-size: 18px; \}/);
 });
