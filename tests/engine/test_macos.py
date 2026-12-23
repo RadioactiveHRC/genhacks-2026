@@ -97,3 +97,32 @@ def test_a_folder_twoface_chose_is_given_up_when_tmpdir_changes(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=REPO, env=dict(os.environ) | {"TMPDIR": "/tmp"},
                          capture_output=True, text=True, timeout=60)
     assert out.stdout.split() == ["/private/tmp", str(tmp_path)], out.stderr[-800:]
+
+
+@mac_only
+def test_the_temp_folder_is_never_seen_half_decided_by_another_thread():
+    """The folder is looked at again before each document, and the MCP server checks
+    documents on several threads. While one thread decides, another must never be handed
+    "/tmp": its Tesseract image would be written where Leptonica does not look."""
+    code = ("import tempfile, threading; import twoface; from twoface.layer2_numeric_ocr import "
+            "_keep_tesseract_temp_files_findable as again; seen = set(); "
+            "look = lambda: [seen.add(tempfile.gettempdir()) for _ in range(4000)]; "
+            "decide = lambda: [again() for _ in range(1500)]; "
+            "ts = [threading.Thread(target=f) for f in (decide, look, decide, look)]; "
+            "[t.start() for t in ts]; [t.join() for t in ts]; print(sorted(seen))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=REPO, env={k: os.environ[k] for k in MCP_ENV if k in os.environ},
+                         capture_output=True, text=True, timeout=120)
+    assert out.stdout.strip() == "['/private/tmp']", out.stdout[-300:] + out.stderr[-800:]
+
+
+@mac_only
+def test_a_tmp_folder_the_program_chose_is_fixed_and_stays_the_program_s(tmp_path):
+    """The program set tempfile.tempdir = "/tmp" itself while TMPDIR points elsewhere. That
+    is rewritten to /private/tmp so OCR works, and it is still the program's choice at the
+    next document: twoface does not move the process to TMPDIR."""
+    code = ("import sys, tempfile; import twoface; from twoface.layer2_numeric_ocr import "
+            "_keep_tesseract_temp_files_findable as again; tempfile.tempdir = '/tmp'; again(); first = tempfile.tempdir; "
+            "again(); again(); print(first, tempfile.tempdir)")
+    out = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=dict(os.environ) | {"TMPDIR": str(tmp_path)},
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["/private/tmp", "/private/tmp"], out.stderr[-800:]

@@ -7,7 +7,7 @@ import pytesseract
 import pdfs
 from twoface import verify_pdf
 import twoface.engine as engine
-from twoface.layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult, whole_number
+from twoface.layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult
 from twoface.schema import FieldResult, FieldStatus, Verdict
 from twoface.verdict import decide
 from twoface.wrapper import NO_VISIBLE_VALUE, safe_text
@@ -426,41 +426,31 @@ def test_with_ocr_off_no_field_has_a_human_sees(monkeypatch):
     assert OCR_OFF.startswith("Not compared with the page")  # the web app prints "not compared" on these words
 
 
-# --- a reading that is a cut-off piece of the printed number ---------------------------
+# --- the value of a mismatch is the first look's own reading ----------------------------
 
-def test_the_whole_number_is_the_longest_one_read_twice_that_the_piece_belongs_to():
-    alts = ["$3,617.9", "$3,617.98", "$3,617.95", "$3,617.99", "$3,617.99", "$3,61", "4", "$3,61", "2", "$3,601", "$3,601"]
-    assert whole_number("amount", "$3,61", alts) == "$3,617.99"  # "$3,601" was read twice too, but 361 is no part of it
-    assert whole_number("amount", "$4,56", ["$4,565.3", "$4,565.3", "$4,565.39", "$4,565.39"]) == "$4,565.39"
-    assert whole_number("amount", "7.99", ["$3,617.99", "3,617.99"]) == "$3,617.99"  # cut on the left; one value, two spellings
-    assert whole_number("amount", "$3,61", ["$3,617.99", "$3,617.98"]) is None  # no reading made twice
-    assert whole_number("amount", "$3,61", ["$3,61", "$3,61", "$9,361.00"]) is None
-    assert whole_number("amount", "$3,61", ["$3,601", "$3,601"]) is None  # longer, read twice, and another number
-    assert whole_number("amount", "$4,56", ["$4,565.3"] * 3 + ["$4,565.39"] * 2) == "$4,565.39"  # the longest, not the most frequent
-    assert whole_number("amount", "$3,61", ["$3,617.991", "$3,617.991"]) is None  # not the shape of an amount
-    assert whole_number("amount", None, ["$1.00", "$1.00"]) is None and whole_number("amount", "$", ["$1.00", "$1.00"]) is None
-    assert whole_number("account", "9900", ["990012348841", "990012348841"]) == "990012348841"
-
-
-def test_a_mismatch_shows_the_whole_number_and_keeps_its_verdict(monkeypatch):
-    """The text layer says $42,000.00. The first look caught "$4,20" of the printed $4,200.00
-    and the second look read all of it twice. The field is a mismatch either way; what is
-    handed on as the page's value must be the number, not the piece."""
-    piece = dict(value="$4,20", conf=73.0, ink=True, all_values=["$4,20"])
-    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, budget=None: OcrResult(**piece))
+def test_a_longer_number_from_the_second_look_never_replaces_the_first_reading(monkeypatch):
+    """The page prints $1,250.00 next to a "3", and the text layer says $9,250.00. The first
+    look read the amount exactly. The second look's wide crops glue the neighbour on and read
+    "$31,250.00" twice. A number printed nowhere must not be handed on as the page's value."""
+    exact = dict(value="$1,250.00", conf=96.0, ink=True, all_values=["$1,250.00"])
+    monkeypatch.setattr(engine, "read_candidate", lambda page, cand, budget=None: OcrResult(**exact))
 
     def second_look(page, cand, first, budget=None):
-        first.alt_values = ["$4,200.00", "$4,200.00", "$4,20"]
-        first.whole = whole_number(cand.kind, first.value, first.alt_values) if cand.name == "total_due" else None
+        first.alt_values = ["$1,250.00", "$1,250.00", "$31,250.00", "$31,250.00"]
         return first
 
     monkeypatch.setattr(engine, "reread", second_look)
     report = verify_pdf(pdfs.build(pdfs.invisible))
     total = next(f for f in report.fields if f.name == "total_due")
-    assert (total.status, total.human_sees, total.ocr_confidence) == (MISMATCH, "$4,200.00", 73.0)
-    assert total.evidence[-1] == ("Rendered pixels read $4,200.00: the first look caught only a piece of it "
-                                  "($420.00, OCR 73%), and the second look read the whole number at least twice.")
-    assert report.verdict == Verdict.BLOCK and report.safe_values["total_due"] == "$4,200.00"
-    monkeypatch.setattr(engine, "reread", lambda page, cand, first, budget=None: first)  # no second reading of the whole
-    again = next(f for f in verify_pdf(pdfs.build(pdfs.invisible)).fields if f.name == "total_due")
-    assert (again.status, again.human_sees) == (MISMATCH, "$420.00")
+    assert (total.status, total.human_sees, total.ocr_confidence) == (MISMATCH, "$1,250.00", 96.0)
+    assert report.verdict == Verdict.BLOCK and report.safe_values["total_due"] == "$1,250.00"
+    assert not any("31,250" in line for f in report.fields for line in f.evidence) and "31,250" not in report.summary
+
+
+def test_a_label_that_holds_the_summary_s_own_words_is_printed_as_it_is():
+    """The two Layer 1 sentences are built from their parts. Replacing words in the finished
+    sentence would also rewrite a field's label that happens to contain them."""
+    ok = field("a", MATCH, human="$1.00")
+    odd = "We flagged it (x) of them,"
+    only = field("tip", REVIEW, label=odd, attack="tiny_text", evidence=["Font size is 0.5 pt.", OCR_FAILED])
+    assert decide([ok, only], [])[2] == f"REVIEW: {OCR_FAILED_1_OF_2} Layer 1 flagged a minor field ({odd}): Font size is 0.5 pt."

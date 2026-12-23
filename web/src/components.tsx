@@ -156,7 +156,7 @@ export function FieldTable({ fields, selected, onSelect }: { fields: FieldResult
             <tr key={f.id} className={selected === f.id ? "sel" : ""} tabIndex={0}
               onClick={() => onSelect(f.id)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onSelect(f.id)}>
               <td>{f.label || f.name}</td>
-              <td className="mono">{seen(f) ?? "—"}</td>
+              <td className="mono">{pageShows(f, "—")}</td>
               <td className={`mono ${isBad(f) ? "red" : ""}`}>{f.agent_reads}</td>
               <td><span className={`pill ${statusClass(f)}`}>{f.status}</span></td>
               <td>{f.attack_type ? attackName(f.attack_type) : "—"}</td>

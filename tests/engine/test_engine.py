@@ -111,6 +111,19 @@ def test_a_made_up_name_never_takes_the_name_a_field_really_has():
     assert dedupe_names(["amount_1", "amount_2"], [True, True]) == ["amount_1", "amount_2"]
 
 
+def test_the_engine_tells_dedupe_names_which_names_it_made_up(monkeypatch):
+    """Without the second argument an unlabelled amount could take a labelled field's name."""
+    seen = {}
+
+    def spy(names, made_up=None):
+        seen["made_up"] = made_up
+        return dedupe_names(names, made_up)
+
+    monkeypatch.setattr(engine, "dedupe_names", spy)
+    report = verify_pdf(pdfs.build_footnotes())
+    assert report.fields and seen["made_up"] == [not f.label for f in report.fields]
+
+
 def test_ocr_failure_holds_a_key_field_for_review_and_offers_no_values(monkeypatch):
     """If Tesseract is missing or crashes, nothing on the page was read. A document with a
     key field (here "Total Due") is held for REVIEW, and safe_values is empty: the text

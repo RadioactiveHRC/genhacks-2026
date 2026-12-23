@@ -105,18 +105,6 @@ def reconcile_field(
     agent_norm = c.agent_norm
     ocr_norm = normalize(c.kind, ocr.value, c.masked) if ocr.value else None
 
-    def mismatch(attack, by, extra=()):
-        """The page shows another value than the text layer. Which value: the first reading,
-        unless it was a cut-off piece of a number the second look read whole (whole_number).
-        The status is decided before this, from the first reading, by the rules below."""
-        whole = _human_text(c, ocr.whole)
-        if whole and normalize(c.kind, ocr.whole, c.masked) != agent_norm:
-            return result(FieldStatus.MISMATCH, whole, attack, by, conf,
-                          [f"Rendered pixels read {whole}: the first look caught only a piece of it "
-                           f"({human}, OCR {ocr.conf:.0f}%), and the second look read the whole number "
-                           "at least twice.", *extra])
-        return result(FieldStatus.MISMATCH, human, attack, by, conf, [seen, *extra])
-
     if ocr_norm is not None and ocr_norm == agent_norm:
         extra = [seen] if seen else []
         if ocr.source == "reread":
@@ -140,7 +128,7 @@ def reconcile_field(
             return result(FieldStatus.REVIEW, human, primary, "layer2", conf,
                           [seen, "Scanned page: its hidden OCR layer and the pixels differ only slightly "
                                  "(cents, or one digit of an account/date), which is often OCR noise; a human should check."])
-        return mismatch(primary, "layer1")
+        return result(FieldStatus.MISMATCH, human, primary, "layer1", conf, [seen])
 
     if ocr_norm is None:
         return result(FieldStatus.REVIEW, None, None, "layer2", None, ["No visible value could be read for this field."])
@@ -154,7 +142,8 @@ def reconcile_field(
                 return result(FieldStatus.MATCH, c.token.agent_text, None, "layer3", conf,
                               ["Vision model agrees with the text layer; OCR was likely wrong."])
             if v_norm == ocr_norm:
-                return mismatch("encoding_mismatch", "layer3", ["A vision model reads the same value as OCR."])
+                return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "layer3", conf,
+                              [seen, "A vision model reads the same value as OCR."])
         return result(FieldStatus.REVIEW, human, None, "layer3", conf, [seen, "Tiebreaker could not settle it."])
 
     # Agreement: a re-read (other DPI / binarized / wider crop) must see the SAME
@@ -163,6 +152,6 @@ def reconcile_field(
     stable = any(normalize(c.kind, v, c.masked) == ocr_norm for v in ocr.alt_values)
     if (stable and ocr.conf >= MIN_CONF_FALLBACK and well_formed(c.kind, c.token.agent_text)
             and well_formed(c.kind, ocr.value) and _digit_count(agent_norm) == _digit_count(ocr_norm)):
-        return mismatch("encoding_mismatch", "fallback",
-                        ["Same number of digits but different digits: the font likely draws one digit as another."])
+        return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "fallback", conf,
+                      [seen, "Same number of digits but different digits: the font likely draws one digit as another."])
     return result(FieldStatus.REVIEW, human, None, "layer2", conf, [seen, "Disagreement not confirmed; please review."])

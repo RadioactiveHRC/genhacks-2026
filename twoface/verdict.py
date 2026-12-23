@@ -24,7 +24,8 @@ safe_values holds a field only when OCR read its value on the page with the
 confidence its status needs: MATCH (text and pixels agree) and MISMATCH
 (OCR's reading of what the page shows). A MISMATCH value is a reading, not a
 guarantee: where the hidden text is far smaller than the printed number, the
-crop can cut the printed number short (docs/API.md, "Safe values"). A HIDDEN
+crop can cut the printed number short, and that piece is what is given
+(docs/API.md, "Safe values"). A HIDDEN
 field has no visible value. A REVIEW field's human_sees, when it has one, is an
 OCR reading that could not be confirmed: evidence for a person, not a value to
 act on. With OCR switched off nothing is compared, so nothing is confirmed.
@@ -170,9 +171,11 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
             if flagged:  # "no sign of tampering" would contradict the report's own evidence
                 first = flagged[0]
                 who, why = first.label or first.name, (first.evidence[0] if first.evidence else None)
-                layer1_note = (f"Layer 1 flagged it ({who})" if n == 1 else
-                               f"Layer 1 flagged {len(flagged)} of them, for example {who}") + (f": {why}" if why else ".")
-                summary += ". " + layer1_note
+                tail = f": {why}" if why else "."
+                summary += (f". Layer 1 flagged it ({who})" if n == 1 else
+                            f". Layer 1 flagged {len(flagged)} of them, for example {who}") + tail
+                layer1_note = (f"Layer 1 flagged a minor field ({who})" if n == 1 else
+                               f"Layer 1 flagged {len(flagged)} of the minor fields, for example {who}") + tail
             else:
                 summary += ", with no sign of tampering."
         elif len(fields) == 1:
@@ -194,8 +197,7 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
                 summary += (f" {others} other minor field{'s' if others != 1 else ''} "
                             "could not be double-checked by OCR.")
             if layer1_note:
-                summary += " " + layer1_note.replace("flagged it (", "flagged a minor field (").replace(
-                    " of them,", " of the minor fields,")
+                summary += " " + layer1_note
         else:
             summary += " " + failed
     safe = {}
