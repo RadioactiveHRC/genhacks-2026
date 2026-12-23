@@ -110,11 +110,19 @@ def run(
         f"Without the guard the agent would have {_would_have(decision)}. {diffs}. "
         f"A human reviewer approves what the page shows, so TwoFace stopped the agent."
     )
-    # Show only the disputed fields' human-visible values: that is what a reviewer
-    # needs to act on (the full list is in the Report's safe_values).
-    disputed = {f.name: report.safe_values[f.name] for f in bad if f.name in report.safe_values}
+    # Show only the disputed fields: that is what a reviewer needs to act on (the full list is
+    # in the Report's safe_values). A field with no visible value says so. If it dropped out,
+    # the list could end up empty and fall back to every other field.
+    disputed = {f.name: _page_shows(report, f) for f in bad}
     return AgentRun(agent_id, True, "BLOCKED", headline, decision.amount, decision.account, verdict,
                     disputed or dict(report.safe_values), explanation, used_llm)
+
+
+def _page_shows(report, field) -> str:
+    """What the page shows for a disputed field, in words when there is no value to show."""
+    if field.name in report.safe_values:
+        return report.safe_values[field.name]
+    return "nothing visible on the page" if _status(field) == "HIDDEN" else "could not be read from the page"
 
 
 def _status(field) -> str:

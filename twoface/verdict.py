@@ -81,5 +81,11 @@ def decide(fields: list[FieldResult], findings: list[Finding], unchecked: int = 
             summary = f"PASS: all {len(fields)} financial fields match what a human sees."
     safe = {}
     for f in fields:
-        safe[f.name] = f.human_sees if f.status != FieldStatus.MATCH and f.human_sees else f.agent_reads
+        if f.status == FieldStatus.MATCH:
+            safe[f.name] = f.agent_reads  # the text layer and the pixels agree
+        elif f.human_sees:
+            safe[f.name] = f.human_sees  # what the page actually shows
+        # Otherwise no human-visible value exists: the field is HIDDEN, or OCR couldn't run.
+        # Leave it out. Falling back to agent_reads would hand the agent the attacker's value
+        # under the name "safe" (wrapper.safe_text and the MCP docs both trust this dict).
     return verdict, risk, summary, safe

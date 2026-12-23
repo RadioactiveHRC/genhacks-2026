@@ -14,6 +14,9 @@ Two jobs:
 from __future__ import annotations
 
 import io
+import os
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -50,6 +53,26 @@ _WHITELIST = {
     "number": "0123456789*",
     "date": "0123456789/-",
 }
+
+
+
+def _keep_tesseract_temp_files_findable() -> None:
+    """Make sure Tesseract can open the temp image pytesseract writes for it, on macOS too.
+
+    Leptonica (Tesseract's image library) rewrites any path that starts with /tmp/ to the
+    per-user temp folder on Apple platforms. Python falls back to /tmp when TMPDIR is unset,
+    which is how MCP clients start servers (the official SDK passes only HOME, LOGNAME, PATH,
+    SHELL, TERM and USER). Tesseract then looked in the wrong folder and every crop came back
+    unreadable. /private/tmp is the same folder under a name Leptonica leaves alone.
+    """
+    if sys.platform != "darwin":
+        return
+    tmp = tempfile.gettempdir()
+    if tmp == "/tmp" or tmp.startswith("/tmp/"):  # the only paths Leptonica rewrites
+        tempfile.tempdir = os.path.realpath(tmp)
+
+
+_keep_tesseract_temp_files_findable()
 
 
 @dataclass

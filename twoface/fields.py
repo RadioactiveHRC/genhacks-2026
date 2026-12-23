@@ -297,10 +297,20 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
 
 
 def dedupe_names(names: list[str]) -> list[str]:
-    """Make names unique with _2, _3 ... (safe_values is keyed by name)."""
-    seen: dict[str, int] = {}
+    """Make names unique with _2, _3 ... (safe_values is keyed by name).
+
+    Every made-up name is checked against the names already used. Otherwise "total",
+    "total" and a field really called "total_2" would give two fields the key "total_2",
+    and one field's value would show up under the other's name.
+    """
+    counts: dict[str, int] = {}
+    used: set[str] = set()
     result = []
     for n in names:
-        seen[n] = seen.get(n, 0) + 1
-        result.append(n if seen[n] == 1 else f"{n}_{seen[n]}")
+        name = n
+        while name in used:
+            counts[n] = counts.get(n, 1) + 1
+            name = f"{n}_{counts[n]}"
+        used.add(name)
+        result.append(name)
     return result

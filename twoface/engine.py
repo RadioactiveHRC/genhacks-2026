@@ -26,7 +26,7 @@ from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import OcrBudget, not_checked, read_candidate, reread, require_tesseract
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
-from .schema import FieldResult, Finding, PageInfo, Report
+from .schema import FieldResult, Finding, PageInfo, Report, Verdict
 from .tokens import Box, build_tokens, intersect_area
 from .verdict import decide
 
@@ -164,6 +164,7 @@ def verify_pdf(
         pages: list[PageInfo] = []
         fields: list[FieldResult] = []
         findings: list[Finding] = []
+        ocr_errors = 0  # fields where Tesseract was missing or crashed
         for page in doc:  # lazily loads one page at a time
             r = page.rect
             pages.append(PageInfo(index=page.number, width=float(r.width), height=float(r.height)))
@@ -192,6 +193,7 @@ def verify_pdf(
                         if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
                             ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
                     unchecked += ocr.skipped
+                    ocr_errors += ocr.error
                     timings["layer2"] += (time.perf_counter() - t) * 1000
                 over_image = _over_image(cand.token.bbox, images)
                 page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
@@ -209,6 +211,19 @@ def verify_pdf(
         for f, n in zip(fields, dedupe_names([f.name for f in fields])):
             f.name = n
         verdict, risk, summary, safe = decide(fields, findings, unchecked)
+        if verdict == Verdict.PASS and ocr_errors:
+            # verdict.py lets an unread "minor" field through, because one unreadable line item
+            # is normal. A broken Tesseract is different: the check did not run, so the document
+            # must not come out as PASS however its fields are labelled.
+            verdict, risk = Verdict.REVIEW, max(risk, 50)
+            summary = (f"REVIEW: OCR failed on {ocr_errors} field{'s' if ocr_errors != 1 else ''}, "
+                       f"so the text was not compared with the page.")
+        elif verdict == Verdict.PASS and fields and not run_ocr:
+            # TWOFACE_LAYERS switched OCR off (the benchmark's ablation). Don't claim a match
+            # with what a human sees when nothing looked at the pixels.
+            summary = (f"PASS (Layer 1 only): no hiding trick found on {len(fields)} financial "
+                       f"field{'s' if len(fields) != 1 else ''}. OCR is off, so the text was not "
+                       f"compared with the page.")
         timings["total"] = (time.perf_counter() - t_start) * 1000
         return Report(
             filename=filename or path_name or "upload.pdf",

@@ -24,7 +24,8 @@ def verify_financial_pdf(path: Optional[str] = None, pdf_base64: Optional[str] =
     `path` or the file as `pdf_base64`. Returns the report: verdict
     (PASS / REVIEW / BLOCK), per-field agent_reads vs human_sees, and
     safe_values. Only act on the PDF when the verdict is PASS; otherwise use
-    safe_values or ask a human.
+    safe_values or ask a human. A field missing from safe_values could not be
+    seen on the page, so ask a human for it.
     """
     if bool(path) == bool(pdf_base64):
         return {"error": "Provide exactly one of path or pdf_base64."}
