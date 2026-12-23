@@ -332,6 +332,7 @@ def test_decoding_has_a_limit_per_document(monkeypatch):
     monkeypatch.setattr(page_reading, "MAX_DECODED_BYTES", len(text("$5,000.00")) + len(text("$9,000.00")) - 1)
     report = assert_not_passed(two_pages(), page=2)
     assert unread(1) not in report.summary
+    assert [f.agent_reads for f in report.fields] == ["$5,000.00"]  # page 2 is not even read: it could cost as much again
 
 
 def test_only_the_wrong_length_warning_is_let_through(monkeypatch):
