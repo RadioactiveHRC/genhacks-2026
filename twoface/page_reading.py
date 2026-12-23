@@ -137,11 +137,9 @@ class PageReading:
         self._left = MAX_DECODED_BYTES
         self._entries_left = MAX_FONT_ENTRIES
         self._harmless: set[str] = {_WRONG_LENGTH}  # _decode judges the streams these are about
-        try:  # MuPDF reads the page tree with the first page: what it says then is not about that page
-            mupdf.pdf_lookup_page_obj(self._pdf, 0)
-        except Exception as exc:
-            if not is_mupdf_error(exc):
-                raise
+        # MuPDF reads the page tree when it is first asked for a page. What it says then is not about
+        # that page. It can also find fewer pages than it counted, or none, which is an error here.
+        mupdf.pdf_lookup_page_obj(self._pdf, 0)
 
     def start(self) -> None:
         """Call before a page is loaded: forget the warnings of everything before it, and what

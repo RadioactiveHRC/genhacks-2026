@@ -164,7 +164,8 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
     try:
         if doc.page_count > max_pages:
             raise TooManyPages(f"PDF has {doc.page_count} pages (max {max_pages})")
-        if doc.page_count == 0:
+        reading = PageReading(doc) if doc.page_count else None  # this can correct the page count
+        if reading is None or doc.page_count == 0:
             raise NotAPDF("PDF has no pages")
 
         timings = {"tokens": 0.0, "layer1": 0.0, "layer2": 0.0, "layer3": 0.0}
@@ -186,7 +187,6 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         fields: list[FieldResult] = []
         findings: list[Finding] = []
         ocr_errors = 0  # fields where Tesseract was missing or crashed
-        reading = PageReading(doc)
         unread: list[int] = []  # pages that were not read completely: never PASS
         for index in range(doc.page_count):
             reading.start()  # before the page is loaded: MuPDF can already warn about it then
