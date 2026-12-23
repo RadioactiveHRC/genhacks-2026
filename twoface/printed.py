@@ -8,6 +8,8 @@ own digits are tall. No function here runs OCR.
 
 from __future__ import annotations
 
+import re
+from difflib import SequenceMatcher
 from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageOps
@@ -94,6 +96,10 @@ def _glyphs(img: Image.Image) -> tuple[Image.Image, list[tuple[int, int]]]:
     return ink, [g for g in glyphs if g not in rules]
 
 
+def count_glyphs(img: Image.Image, x0: int, x1: int) -> int:
+    return sum(a >= x0 and b <= x1 for a, b in _glyphs(img)[1])
+
+
 def pieces(img: Image.Image) -> list[tuple[int, int]]:
     """The x-ranges of the separate things printed in this one-line picture, left to right:
     its ink, cut wherever a blank gap is too wide to be inside one number."""
@@ -132,3 +138,24 @@ def which_piece(word: Word, found: list[tuple[int, int]]) -> list[int]:
 def cut(img: Image.Image, x0: int, x1: int) -> Image.Image:
     """One piece on its own, with the usual blank border."""
     return ImageOps.expand(img.crop((max(0, x0 - 2), 0, min(img.width, x1 + 2), img.height)), border=BORDER, fill=255)
+
+
+# --- comparing words ----------------------------------------------------------
+
+SAME_WORD = 0.6  # OCR of an honest word misses a letter or two
+
+
+def letters(text: str) -> str:
+    """The text without spaces, punctuation and case: what two readings are compared by."""
+    return re.sub(r"[\W_]", "", text.lower())
+
+
+def likeness(a: str, b: str) -> float:
+    return SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def ends_with(label: str, seen: str) -> bool:
+    """`seen` is what OCR read between a label's text box and its number. True if that is
+    nothing but the end of the label itself (or a sign: a colon, a currency sign, dots)."""
+    seen = letters(seen)
+    return not seen or likeness(letters(label)[-len(seen):], seen) >= SAME_WORD

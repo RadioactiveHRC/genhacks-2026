@@ -43,3 +43,43 @@ def test_a_number_printed_with_wide_letter_spacing_is_one_number(spacing, font):
     report = verify_pdf(make.spaced_scan(spacing=spacing, font=font))
     assert report.verdict == Verdict.PASS, report.summary
     assert [f.status for f in of(report, "4,200.00")] == [FieldStatus.MATCH]
+
+
+# --- the number beside a label --------------------------------------------------------
+
+@pytest.mark.parametrize("printed, more", [
+    ([("$4,200.00", 150), ("$9,300.00", 270)], {}),
+    ([("$4,200.00", 150), ("Limit 9,300.00", 270)], {}),
+    ([("4,200.00", 150), ("9,300.00", 270)], {}),
+    ([("$4,200.00", 150), ("$9,300.00", 215)], {}),
+    ([("$4,200.00 $9,300.00", 150)], {}),
+    ([("4200", 150), ("$9,300.00", 240)], {}),
+    ([("$4,200.00", 150), ("$9,300.00", 270)], dict(size=9, font="tiro")),
+    ([("$4,200.00", 170), ("$9,300.00", 290)], dict(size=16)),
+    ([("$4,200.00", 160), ("$9,300.00", 285)], dict(label="Amount Due:", font="cour")),
+    ([("$4,200.00", 150), ("$9,300.00", 270)], dict(label="Net Pay:")),
+    ([("Credit limit:", 180), ("$9,300.00", 262)], dict(below="$4,200.00")),
+    ([("Credit limit:", 136), ("$9,300.00", 240)], dict(below="$4,200.00")),
+    ([("Limit", 136), ("$9,300.00", 200)], dict(below="$4,200.00")),
+    ([("990077348841", 175), ("990012348842", 275)], dict(label="Account Number:", said="990012348842")),
+])
+def test_only_the_number_next_to_the_label_can_confirm_a_number_off_the_page(printed, more):
+    assert_not_confirmed(make.off_the_page(*printed, **more), more.get("said", "$9,300.00"))
+
+
+def test_the_labels_own_number_still_confirms_one_off_the_page():
+    report = verify_pdf(make.off_the_page(("$4,200.00", 150), said="$4,200.00"))
+    assert report.verdict == Verdict.PASS and of(report, "$4,200.00")[0].status == FieldStatus.MATCH
+
+
+def test_the_number_of_an_earlier_label_confirms_nothing():
+    """The text says "Credit limit: $9,300.00 Total Due $9,300.00", the second one off the page.
+    Without a colon "Total Due" is not taken as its label, and "Credit limit" was."""
+    def draw(c):
+        make.text(c, "Credit limit:", 72, 692, "visible")
+        make.text(c, "$9,300.00", 300, 692, "visible")
+        make.text(c, "Total Due", 72, 652, "visible")
+        make.text(c, "$9,300.00", 150, 842, "visible")
+        make.picture(c, "$4,200.00", 300, 652)
+    on_page, off_page = of(verify_pdf(make.page(draw, crop=True)), "$9,300.00")
+    assert on_page.status == FieldStatus.MATCH and off_page.status == FieldStatus.REVIEW

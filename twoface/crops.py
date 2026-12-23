@@ -9,8 +9,8 @@ from typing import Optional
 
 import pymupdf
 
-from .fields import Candidate
-from .tokens import Box
+from .fields import Candidate, _same_line as same_line
+from .tokens import Box, Token
 
 DPI = 400
 SMALL_DPI = 600       # for text under ~9 pt tall
@@ -101,3 +101,16 @@ def dpi_for(cand: Candidate) -> int:
 def rotations(page: "pymupdf.Page", cand: Candidate) -> tuple[int, ...]:
     """Vertical text is OCR'd after turning the crop both ways."""
     return (90, 270) if is_vertical(disp(page, cand.token.bbox), cand.token.agent_text) else (0,)
+
+
+def is_own_label(cand: Candidate, tokens: list[Token]) -> bool:
+    """Is this the label an agent reads in front of the value?
+
+    A value with no place on the page gets the nearest earlier "Something:" of the text. With
+    "Credit limit: $9,300.00  Total Due" and then an off-page $9,300.00, that is "Credit limit",
+    whose printed number would confirm it, while the agent reads "Total Due $9,300.00"."""
+    if cand.label_bbox is None or same_line(cand.label_bbox, cand.token.bbox):
+        return True
+    before = tokens[: cand.token.index]
+    at = max((i for i, t in enumerate(before) if t.bbox == cand.label_bbox), default=-1)
+    return at < 0 or not any(ch.isalpha() for t in before[at + 1:] for ch in t.agent_text)

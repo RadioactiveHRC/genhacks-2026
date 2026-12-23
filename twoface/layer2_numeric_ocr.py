@@ -26,8 +26,8 @@ from PIL import Image, ImageOps
 
 from .crops import (DPI, SMALL_DPI, crop_boxes, display_clip, dpi_for, label_region, line_height, rotations, widen)
 from .errors import SettingError
-from .fields import Candidate, extract_value, normalize, values_in
-from .printed import BORDER, Word, cut, pieces, remove_rules, which_piece
+from .fields import Candidate, classify, extract_value, normalize, values_in
+from .printed import BORDER, Word, count_glyphs, cut, ends_with, pieces, remove_rules, which_piece
 from .render import MAX_CROP_PIXELS, render_capped
 from .tokens import Box
 
@@ -309,14 +309,63 @@ def _read_pieces(img: Image.Image, kind: str, conf: float, words: list[Word], fo
                      png=_png(pictures[best]), all_values=list(dict.fromkeys(v for vs, _ in read for v in vs)), pieces=read)
 
 
+# --- next to the label ----------------------------------------------------------
+
 def _agrees(cand: Candidate) -> Callable[[str], bool]:
     agent_norm = cand.agent_norm
     return lambda value: normalize(cand.kind, value, cand.masked) == agent_norm
 
 
+def _beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Optional[OcrBudget],
+                  own_label: bool = True) -> Optional[OcrResult]:
+    """The number printed next to the label, for text that has no place of its own on the page.
+
+    A line can hold more numbers than the label's own ("Total Due: $4,200.00   Credit limit:
+    $9,300.00"), so only the first one counts. The text layer's value is confirmed by that
+    one alone, and only if nothing else is printed in front of it. If it is there, but not
+    clearly the label's, the result has no value: a person has to look. None: no number at all.
+    `own_label` False: the text layer puts other words between this label and this value."""
+    unclear = OcrResult(source="none", ink=True)
+    rec = _ocr_box(page, region, cand.kind, budget=budget, agrees=_agrees(cand), apart=True)
+    if not rec.value:
+        return None
+    read = rec.pieces or [(rec.all_values, rec.conf)]
+    first = next(i for i, (values, _) in enumerate(read) if values)
+    values, conf = read[first]
+    near = next((v for v in values if classify(v) == cand.kind), values[0])
+    if _agrees(cand)(near):
+        if not own_label or not _first_after_label(page, cand, region, first, near, budget):
+            return unclear
+    elif cand.kind == "amount" and classify(near) != "amount":
+        # "4200", or "USD" read as digits. The next clean amount may be the label's own: good
+        # enough to show a difference with, never to confirm anything.
+        near, conf = next(((v, c) for vs, c in read for v in vs if classify(v) == "amount"), (near, conf))
+        if _agrees(cand)(near):
+            return unclear
+    rec.value, rec.conf, rec.all_values, rec.source = near, conf, [near], "label"
+    return rec
+
+
+def _first_after_label(page: "pymupdf.Page", cand: Candidate, region: Box, piece: int, value: str,
+                       budget: Optional[OcrBudget]) -> bool:
+    """Is `value`, found in piece number `piece` of the strip, the first thing printed after the
+    label? The tail of the label itself may come before it: text boxes on scans are often too short."""
+    img, _ = _prepare(page, display_clip(page, region))
+    found = pieces(img)
+    if not found:
+        return True
+    x0, x1 = found[min(piece, len(found) - 1)]
+    if piece == 0 and count_glyphs(img, x0, x1) <= len(value) + 1:
+        return True
+    seen, _, _ = _tesseract(cut(img, 0, x1), "text", budget=budget)
+    before, number, _ = seen.partition(value.lstrip("$-("))
+    return bool(number) and ends_with(cand.label, before)
+
+
 # --- public ---------------------------------------------------------------------------
 
-def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBudget] = None) -> OcrResult:
+def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBudget] = None,
+                   own_label: bool = True) -> OcrResult:
     """OCR what a human sees where `cand` sits (with label-anchored recovery). If `budget`
     runs out before the reading is done, the result says `skipped`."""
     try:
@@ -330,9 +379,8 @@ def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBu
         best = OcrResult(source="none", ink=any(r.ink for r in results))
         region = label_region(cand, page)
         if region is not None:
-            rec = _ocr_box(page, region, cand.kind, budget=budget)
-            if rec.value:
-                rec.source = "label"
+            rec = _beside_label(page, cand, region, budget, own_label)
+            if rec is not None:
                 return rec
         return best
     except OcrBudgetSpent:

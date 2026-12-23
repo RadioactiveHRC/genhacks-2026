@@ -24,6 +24,7 @@ from typing import Callable, Optional, Union
 import pymupdf
 
 from . import layer3_vision
+from .crops import is_own_label
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .layer1_structural import analyze_page
@@ -232,7 +233,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                     if budget.spent:
                         ocr = not_checked()  # no crop is even drawn for it
                     else:
-                        ocr = read_candidate(page, cand, budget)
+                        ocr = read_candidate(page, cand, budget, is_own_label(cand, tokens))
                         if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
                             ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
                     unchecked += ocr.skipped
