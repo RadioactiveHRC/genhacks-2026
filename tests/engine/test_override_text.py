@@ -36,7 +36,7 @@ def test_the_added_number_is_shown_as_a_field_of_its_own():
     (field,) = [f for f in report.fields if f.agent_reads == "$9,300.00"]
     assert field.status == FieldStatus.REVIEW and field.attack_type == "actualtext_override"
     assert field.label == "total due" and field.human_sees is None and "$9,300.00" not in report.safe_values.values()
-    assert "/ActualText" in report.summary
+    assert "$9,300.00" in report.summary and "/ActualText" in field.evidence[0]
     assert report.safe_values["total_due"] == "$4,200.00"  # what is printed is still confirmed
 
 

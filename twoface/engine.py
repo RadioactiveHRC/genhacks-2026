@@ -30,7 +30,7 @@ from .fields import dedupe_names, find_candidates
 from .label_check import check_label
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
-                                  reread, require_tesseract)
+                                  reread, require_tesseract, unclear)
 from .override_text import check_overrides
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
@@ -235,7 +235,9 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                     if budget.spent:
                         ocr = not_checked()  # no crop is even drawn for it
                     else:
-                        ocr = read_candidate(page, cand, budget, is_own_label(cand, tokens))
+                        ocr = read_candidate(page, cand, budget)
+                        if ocr.source == "label" and not _disagrees(cand, ocr) and not is_own_label(cand, tokens):
+                            ocr = unclear()  # the number is another label's
                         if not ocr.skipped and (ocr.value is None or _disagrees(cand, ocr)):
                             ocr = reread(page, cand, ocr, budget)  # try harder before accusing anyone
                     unchecked += ocr.skipped

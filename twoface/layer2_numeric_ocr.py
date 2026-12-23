@@ -160,6 +160,11 @@ def not_checked() -> OcrResult:
     return OcrResult(source="none", ink=True, skipped=True)
 
 
+def unclear() -> OcrResult:
+    """Something is printed, but it cannot be told whether it is this field's value: a person has to look."""
+    return OcrResult(source="none", ink=True)
+
+
 # --- image prep -----------------------------------------------------------------
 
 def _prepare(page: "pymupdf.Page", clip: pymupdf.Rect, dpi: int = DPI, binarize: bool = False,
@@ -316,16 +321,13 @@ def _agrees(cand: Candidate) -> Callable[[str], bool]:
     return lambda value: normalize(cand.kind, value, cand.masked) == agent_norm
 
 
-def _beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Optional[OcrBudget],
-                  own_label: bool = True) -> Optional[OcrResult]:
+def _beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Optional[OcrBudget]) -> Optional[OcrResult]:
     """The number printed next to the label, for text that has no place of its own on the page.
 
     A line can hold more numbers than the label's own ("Total Due: $4,200.00   Credit limit:
     $9,300.00"), so only the first one counts. The text layer's value is confirmed by that
     one alone, and only if nothing else is printed in front of it. If it is there, but not
-    clearly the label's, the result has no value: a person has to look. None: no number at all.
-    `own_label` False: the text layer puts other words between this label and this value."""
-    unclear = OcrResult(source="none", ink=True)
+    clearly the label's, the result is unclear(). None: no number at all."""
     rec = _ocr_box(page, region, cand.kind, budget=budget, agrees=_agrees(cand), apart=True)
     if not rec.value:
         return None
@@ -334,14 +336,14 @@ def _beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Op
     values, conf = read[first]
     near = next((v for v in values if classify(v) == cand.kind), values[0])
     if _agrees(cand)(near):
-        if not own_label or not _first_after_label(page, cand, region, first, near, budget):
-            return unclear
+        if not _first_after_label(page, cand, region, first, near, budget):
+            return unclear()
     elif cand.kind == "amount" and classify(near) != "amount":
         # "4200", or "USD" read as digits. The next clean amount may be the label's own: good
         # enough to show a difference with, never to confirm anything.
         near, conf = next(((v, c) for vs, c in read for v in vs if classify(v) == "amount"), (near, conf))
         if _agrees(cand)(near):
-            return unclear
+            return unclear()
     rec.value, rec.conf, rec.all_values, rec.source = near, conf, [near], "label"
     return rec
 
@@ -364,8 +366,7 @@ def _first_after_label(page: "pymupdf.Page", cand: Candidate, region: Box, piece
 
 # --- public ---------------------------------------------------------------------------
 
-def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBudget] = None,
-                   own_label: bool = True) -> OcrResult:
+def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBudget] = None) -> OcrResult:
     """OCR what a human sees where `cand` sits (with label-anchored recovery). If `budget`
     runs out before the reading is done, the result says `skipped`."""
     try:
@@ -379,7 +380,7 @@ def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBu
         best = OcrResult(source="none", ink=any(r.ink for r in results))
         region = label_region(cand, page)
         if region is not None:
-            rec = _beside_label(page, cand, region, budget, own_label)
+            rec = _beside_label(page, cand, region, budget)
             if rec is not None:
                 return rec
         return best
