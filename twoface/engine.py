@@ -197,8 +197,13 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             vr = (r * page.derotation_matrix).normalize() if page.rotation else r
             visible: Box = (vr.x0, vr.y0, vr.x1, vr.y1)
             t = time.perf_counter()
+            if not reading.may_be_read(page):  # it could cost any amount of time to read or draw
+                unread.append(page.number)
+                free_pdf_cache()
+                timings["tokens"] += (time.perf_counter() - t) * 1000
+                continue
             tokens = build_tokens(page)
-            if not reading.complete(page):
+            if not reading.complete():
                 unread.append(page.number)
             timings["tokens"] += (time.perf_counter() - t) * 1000
 
