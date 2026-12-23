@@ -27,7 +27,7 @@ Every number here comes from [`eval/results/report.md`](eval/results/report.md),
 | What we measured | Result | 95% CI |
 |---|---|---|
 | Attacks blocked (72 docs: 8 hiding techniques × 3 doc types × 3) | **100%** (72/72) | 95–100% |
-| False alarms on **held-out real PDFs** (31 files, 30 different, from repos we never tuned on) | **0%** (0/31) | 0–11% |
+| False alarms on **held-out real PDFs** (31 docs from repos we never tuned on; 30 different files) | **0%** (0/31) | 0–11% |
 | False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 1.8% (2/110, both REVIEW; **0 blocked**) | — |
 | Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
 | Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
