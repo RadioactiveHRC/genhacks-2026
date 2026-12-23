@@ -219,7 +219,7 @@ def verify_pdf(
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
-        unread += range(doc.page_count, doc.page_count + reading.uncounted_pages(doc.page_count))
+        unread = sorted({*unread, *reading.unread_in_tree(doc.page_count)})
         verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr,
                                               unread_pages=unread)
         timings["total"] = (time.perf_counter() - t_start) * 1000

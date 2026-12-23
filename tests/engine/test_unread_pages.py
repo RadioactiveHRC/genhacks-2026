@@ -2,7 +2,8 @@
 
 MuPDF hands back an empty or shortened page for a broken object and carries on. The engine
 then found nothing wrong with what it had not seen, and the agent's reader could still see it.
-Every file here is written by hand or damaged byte by byte when the test runs.
+Every file here is written by hand or damaged byte by byte when the test runs. Pages that only
+the page tree shows are in test_page_tree.py.
 """
 
 import zlib
@@ -117,7 +118,9 @@ def test_the_second_page_cannot_be_loaded():
     pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents 9 0 R"),
     pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents 5 0 R"),
     pdfs.raw_pdf().replace(b"/Contents 4 0 R", b"/Contents [null]"),
-], ids=["the content stream cannot be loaded", "no such object", "not a stream", "null in the list"])
+    two_pages().replace(b"/Contents 4 0 R>>", b"/Contents[4 0 R 99 0 R]>>"),
+], ids=["the content stream cannot be loaded", "no such object", "not a stream", "null in the list",
+        "the second of the list is missing"])
 def test_contents_that_lead_to_no_stream(data):
     assert_not_passed(data)
 
@@ -153,6 +156,41 @@ def test_a_form_inside_a_form_is_read_too():
     assert_not_passed(with_form(outer, stream(packed[:20], FORM + FONTS + b"/Filter/FlateDecode")))
 
 
+def resources(entry: bytes) -> bytes:
+    """A page whose resources are `entry` alone."""
+    old, new = FONTS + b"/Contents", (b"/Resources<<" + entry + b">>").ljust(len(FONTS)) + b"/Contents"
+    assert len(new) == len(old)  # the xref stays right
+    return pdfs.raw_pdf().replace(old, new)
+
+
+@pytest.mark.parametrize("entry", [b"/Font 9 0 R", b"/XObject 9 0 R"], ids=["fonts", "XObjects"])
+def test_a_resource_dictionary_that_is_not_there(entry):
+    assert_not_passed(resources(entry))
+
+
+def test_a_form_in_resources_the_page_inherits():
+    """The resources are on the page tree, which the page takes them from."""
+    pages = b"<</Type/Pages/Kids[3 0 R]/Count 1/Resources<</Font<</F1 5 0 R>>/XObject<</Fm 6 0 R>>>>>>"
+    form = stream(b"notzlib", FORM + FONTS + b"/Filter/FlateDecode")
+    data = pdfs.raw_pdf(b"/Fm Do", pages=pages, extra={6: form})
+    old = FONTS + b"/Contents"
+    assert data.count(old) == 1
+    assert_not_passed(data.replace(old, b" " * len(FONTS) + b"/Contents"))
+
+
+# Written out, not taken from page_reading: a part dropped there must fail here.
+@pytest.mark.parametrize("key", ["Encoding", "ToUnicode", "DescendantFonts", "CIDToGIDMap", "FontDescriptor",
+                                 "FontFile", "FontFile2", "FontFile3"])
+def test_every_part_of_a_font_is_looked_for(key):
+    part = b"/%s 9 0 R" % key.encode()
+    if key.startswith("FontFile"):
+        data = pdfs.raw_pdf(font=b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FontDescriptor 6 0 R>>",
+                            extra={6: b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32" + part + b">>"})
+    else:
+        data = pdfs.raw_pdf(font=b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica" + part + b">>")
+    assert_not_passed(data)
+
+
 def test_a_page_mupdf_gives_up_on():
     """After 100 syntax errors MuPDF ignores the rest of the stream, which decodes perfectly."""
     data = pdfs.raw_pdf(b"zz " * 300 + pdfs.RAW_TEXT)
@@ -169,11 +207,6 @@ def test_a_page_the_file_does_not_count():
     assert "$9,000.00" in extract_text(data)[1]
     report = assert_not_passed(data, page=2)
     assert len(report.pages) == 1
-
-
-def test_a_page_tree_too_big_to_walk_is_not_called_read(monkeypatch):
-    monkeypatch.setattr(page_reading, "MAX_PAGE_TREE_NODES", 2)
-    assert_not_passed(two_pages(), page=3)
 
 
 def composite_font_page() -> tuple[bytes, dict[str, int]]:
@@ -238,8 +271,25 @@ def test_honest_oddities_are_still_read(data):
 
 
 def test_decoding_has_a_limit_per_document(monkeypatch):
-    """What could not be decoded within it was not checked."""
-    monkeypatch.setattr(page_reading, "MAX_DECODED_BYTES", 40)
+    """What could not be decoded within it was not checked. The limit is over all the pages:
+    each of these two is within it, and the second is what passes it."""
+    monkeypatch.setattr(page_reading, "MAX_DECODED_BYTES", len(text("$5,000.00")) + len(text("$9,000.00")) - 1)
+    report = assert_not_passed(two_pages(), page=2)
+    assert unread(1) not in report.summary
+
+
+def test_only_the_wrong_length_warning_is_let_through(monkeypatch):
+    """MuPDF folds a warning it has just given into "... repeated". That line is not one more."""
+    monkeypatch.setattr(pymupdf.TOOLS, "mupdf_warnings",
+                        lambda: "PDF stream Length incorrect\n... repeated 2 times...")
+    assert verify_pdf(pdfs.raw_pdf()).verdict == Verdict.PASS
+
+
+def test_an_error_from_mupdf_leaves_the_page_unread(monkeypatch):
+    def give_up(*args):
+        raise pymupdf.mupdf.FzErrorFormat("object is broken")
+
+    monkeypatch.setattr(page_reading.mupdf, "pdf_open_stream_number", give_up)
     assert_not_passed(pdfs.raw_pdf())
 
 
@@ -282,7 +332,16 @@ def test_a_value_on_a_page_that_was_not_read_completely_is_not_a_safe_value():
     assert decide(fields, [])[3] == {"first": "$1.00", "second": "$1.00"}
 
 
+def test_an_unread_page_is_added_to_what_a_review_already_said():
+    field = FieldResult(id="a", page=0, bbox=(0, 0, 1, 1), kind="amount", label="Total", name="total",
+                        agent_reads="$1.00", human_sees=None, status=FieldStatus.REVIEW)
+    before = decide([field], [])
+    assert before[0] == Verdict.REVIEW
+    after = decide([field], [], unread_pages=[1])
+    assert after[2] == f"REVIEW: {unread(2)} {before[2].removeprefix('REVIEW: ')}"
+
+
 def test_several_pages_are_named_and_very_many_are_counted():
-    assert "Pages 1, 2 and 4 of this file could not be read completely, so they were" in decide(
-        [], [], unread_pages=[0, 1, 3])[2]
+    assert "Pages 1, 2, 3, 4 and 5 of this file could not be read completely, so they were" in decide(
+        [], [], unread_pages=range(5))[2]
     assert "900 pages of this file could not be read completely" in decide([], [], unread_pages=range(900))[2]

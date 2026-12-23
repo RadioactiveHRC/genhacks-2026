@@ -11,7 +11,8 @@ not check is never PASS (verdict.py), so a page is "not read" when:
 * one of its content streams (Form XObjects included) does not decode cleanly to its end;
 * MuPDF says it gave up on the rest of a content stream;
 * a font it names, or a part of one, cannot be loaded or does not decode;
-* the file holds more pages than it says it has, so MuPDF never loads the others.
+* the page tree holds a page that MuPDF does not load in its place: MuPDF goes by the tree's
+  /Count, and other readers walk its /Kids.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from .render import is_mupdf_error
 # How much all the content streams of one document may decode to. A flate stream can grow a
 # thousandfold, and a form that nothing draws is decoded here and nowhere else.
 MAX_DECODED_BYTES = 256 * 1024 * 1024
-MAX_PAGE_TREE_NODES = 10_000  # a document of 5 pages has a handful
+MAX_PAGE_TREE_NODES = 10_000  # entries; a document of 5 pages has a handful
 
 # MuPDF has no other sign of giving up than its own warning.
 _GAVE_UP = "ignoring rest of page"
@@ -36,6 +37,16 @@ _WRONG_LENGTH = "PDF stream Length incorrect"
 # What a font is made of: how its codes become characters, and the program that draws them.
 _FONT_PARTS = ("Encoding", "ToUnicode", "DescendantFonts", "CIDToGIDMap", "FontDescriptor",
                "FontFile", "FontFile2", "FontFile3")
+
+
+def _gone(value: "mupdf.PdfObj") -> bool:
+    """A reference that leads to nothing."""
+    return bool(mupdf.pdf_is_indirect(value) and mupdf.pdf_is_null(value))
+
+
+def _same(one: "mupdf.PdfObj", other: "mupdf.PdfObj") -> bool:
+    number = mupdf.pdf_to_num(one)  # 0 for an object written inline, which has only its contents
+    return number == mupdf.pdf_to_num(other) and (number != 0 or not mupdf.pdf_objcmp(one, other))
 
 
 def _lost(value: "mupdf.PdfObj") -> bool:
@@ -77,26 +88,57 @@ class PageReading:
                 return False
             raise
 
-    def uncounted_pages(self, counted: int) -> int:
-        """How many pages the page tree holds beyond the `counted` ones MuPDF goes by. MuPDF
-        believes the tree's /Count; other readers walk /Kids and find every page."""
+    def unread_in_tree(self, counted: int) -> list[int]:
+        """The pages MuPDF did not load, numbered by their place in the page tree (from 0).
+        `counted` is how many pages MuPDF says there are. It goes by /Count; other readers walk
+        /Kids and read every entry. So the file's page n is the n-th entry, and it was not read
+        when MuPDF counts fewer pages, or loads something else as its page n."""
+        try:
+            entries = self._page_entries()
+            if entries is None:
+                return [counted]  # too many to walk: what lies beyond cannot be told
+            return [n for n in range(max(counted, len(entries)))
+                    if n >= counted or n >= len(entries) or entries[n] is None
+                    or not _same(mupdf.pdf_lookup_page_obj(self._pdf, n), entries[n])]
+        except Exception as exc:
+            if is_mupdf_error(exc):
+                return list(range(counted))  # no page can be shown to be the one in the tree
+            raise
+
+    def _page_entries(self) -> "list[mupdf.PdfObj | None] | None":
+        """What the page tree holds as pages, in reading order: each /Kids entry that is not a
+        /Pages node, as often as it is listed. An entry that cannot be loaded is one too, since it
+        may have been a page or many. None in the list: a node whose /Kids are lost. None instead
+        of the list: the tree is too big to walk."""
         root = mupdf.pdf_dict_gets(mupdf.pdf_trailer(self._pdf), "Root")
-        todo, walked, leaves, met = [mupdf.pdf_dict_gets(root, "Pages")], set(), set(), 1
+        todo = [(mupdf.pdf_dict_gets(root, "Pages"), False)]
+        inside: set[int] = set()  # the nodes above the current one: a tree that loops stops there
+        entries: list["mupdf.PdfObj | None"] = []
+        met = 0
         while todo:
-            node = todo.pop()
+            node, leaving = todo.pop()
             number = mupdf.pdf_to_num(node)
+            if leaving:
+                inside.discard(number)
+                continue
+            met += 1
+            if met > MAX_PAGE_TREE_NODES:
+                return None
+            kind = mupdf.pdf_to_name(mupdf.pdf_dict_gets(node, "Type"))
             kids = mupdf.pdf_dict_gets(node, "Kids")
-            if mupdf.pdf_is_array(kids):
-                if number in walked:  # a tree that loops is walked once
+            if kind != "Page" and mupdf.pdf_is_array(kids):  # a /Page is a page, whatever it lists
+                if number in inside:
                     continue
-                walked.add(number)
-                met += mupdf.pdf_array_len(kids)
-                if met > MAX_PAGE_TREE_NODES:
-                    return max(1, len(leaves) - counted)  # cannot tell, so do not call it all read
-                todo += [mupdf.pdf_array_get(kids, i) for i in range(mupdf.pdf_array_len(kids))]
-            elif mupdf.pdf_is_dict(node) and mupdf.pdf_to_name(mupdf.pdf_dict_gets(node, "Type")) != "Pages":
-                leaves.add(number)
-        return max(0, len(leaves) - counted)
+                if number:
+                    inside.add(number)
+                    todo.append((node, True))
+                todo += [(mupdf.pdf_array_get(kids, i), False)
+                         for i in reversed(range(mupdf.pdf_array_len(kids)))]
+            elif kind != "Pages":
+                entries.append(None if kind != "Page" and _gone(kids) else node)
+            elif kids.m_internal and (mupdf.pdf_is_indirect(kids) or not mupdf.pdf_is_null(kids)):
+                entries.append(None)  # a branch with /Kids that are no list; with none, it is empty
+        return entries
 
     def _contents(self, page_obj: "mupdf.PdfObj") -> bool:
         contents = mupdf.pdf_dict_gets(page_obj, "Contents")
