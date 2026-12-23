@@ -1,4 +1,4 @@
-"""Errors the API maps to HTTP status codes (413 / 422)."""
+"""Errors the API maps to HTTP status codes (413 / 422), and one that is ours, not the file's."""
 
 
 class TwoFaceError(Exception):
@@ -15,3 +15,12 @@ class TooManyPages(TwoFaceError):
 
 class NotAPDF(TwoFaceError):
     """Input could not be opened as a PDF. API -> 422."""
+
+
+class SettingError(ValueError):
+    """Our own setup is wrong: a setting (an environment variable) has a value we do not
+    know, or a program that a layer needs cannot be run.
+
+    Not a TwoFaceError on purpose: the file is not at fault, so no upload should be told
+    "422, fix your PDF". The API refuses to start instead.
+    """
