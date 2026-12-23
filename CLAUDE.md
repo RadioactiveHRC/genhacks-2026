@@ -26,13 +26,13 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - render mode 3, opacity 0, fill ≈ background, font < 2 pt
    - text outside CropBox/MediaBox, clipping paths, `/OFF` OCGs
    - spans occluded by later-drawn rects or images (z-order)
-   - `/ActualText`, `/ToUnicode` maps that send digit glyphs to other digits, Type 3 fonts
+   - `/ActualText`, Type 3 fonts (a `/ToUnicode` remap leaves no structural trace; Layer 2's pixels catch it)
    - homoglyph and zero-width characters in account numbers
    - Every hit returns `attack_type` + `bbox`.
 2. `layer2_numeric_ocr.py`:
    - Find financial tokens in the text layer (money, totals, routing/account, IBAN, dates) using `fields.py` regexes.
-   - Crop each bbox with padding, render at 300–400 DPI, upscale.
-   - Run Tesseract `--psm 7` with a whitelist of `0123456789$,.-/`. **No full-page OCR.**
+   - Crop each bbox with padding and render it at 400 DPI (600 DPI for text under ~9 pt).
+   - Run Tesseract `--psm 7` with a digit whitelist per field kind (amounts: `0123456789$,.-()`). **No full-page OCR.**
    - **Re-read before accusing:** when OCR disagrees with the text layer, re-OCR a few honest variants (600 DPI, binarized, psm 8, a slightly wider crop). If ANY variant shows the agent's value, it's a MATCH. Real attacks never re-read as the fake value; OCR noise on honest tables usually does.
    - Crops are planned in the *displayed* page's coordinates (PyMuPDF text boxes are unrotated; `/Rotate 90` pages need `page.rotation_matrix`). Table rules are erased before OCR (a cell border reads as "1").
 3. `layer3_vision.py`:
@@ -47,39 +47,40 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - Searchable scans: an invisible OCR layer over a page image is legitimate. Cents-level or single-digit differences there are REVIEW (OCR noise), never BLOCK. Magnitude changes ($4,200 → $42,000) still BLOCK.
 
 ## Integrations
-- `twoface/api.py` (FastAPI):
-  - `POST /verify` (PDF ≤ 5 MB, ≤ 5 pages, else 413/422)
-  - `GET /scenarios/{id}`
-  - `POST /agent/run?guard=on|off`
+- `twoface/api.py` (FastAPI; the contract is `docs/API.md`):
+  - `POST /api/verify` (PDF ≤ 5 MB, ≤ 5 pages, else 413/422)
+  - `GET /api/scenarios`, `GET /api/scenarios/{id}/pdf`, `POST /api/scenarios/{id}/verify`
+  - `POST /api/scenarios/{id}/agent?guard=true|false`, and `POST /api/agent?agent=…&guard=…` for uploads
+  - `GET /api/health`, `GET /api/benchmark`
 - `twoface/wrapper.py`: `verify_pdf(path) -> Report`, plus a `@guard` decorator that blocks an agent action unless the verdict is PASS.
-- `mcp_server/server.py`: an MCP tool `verify_financial_pdf(path_or_base64)` that returns the Report JSON. Use the official MCP Python SDK (verify the package name).
+- `mcp_server/server.py`: an MCP tool `verify_financial_pdf(path=..., pdf_base64=...)` that returns the Report JSON. Use the official MCP Python SDK (verify the package name).
 - `agents/ap_agent.py` and `agents/underwriter.py`: small LLM agents (temp 0) that read text-layer output and decide pay/approve. They are used for the demo and to measure decision flips.
 
 ## Web (`web/`, Vite + React + TS)
-- One-click scenario buttons: Poisoned Invoice, Poisoned Pay Stub, Real Benign Invoice.
+- One-click scenario buttons: Poisoned vendor invoice, Poisoned pay stub, Real-looking benign invoice (synthetic, like every demo document).
 - Server-rendered page image (MuPDF, the same renderer the detector uses, so boxes line up) with a **forensic overlay**: clickable red (mismatch) and green (match) boxes. Clicking a box shows *Human sees / Agent read / Attack vector*.
 - Agent panel with a TwoFace ON/OFF toggle that shows the before/after decision (PAY $42,000 → BLOCKED).
 - An Upload Your Own PDF mode with the 5 MB / 5 page cap shown in the UI.
-- A Benchmark page that reads `eval/results/*.json`.
+- A Benchmark page that reads `eval/results/summary.json` (served by `GET /api/benchmark`).
 
 ## Attacks + eval
-- `attacks/`: reportlab base docs (invoice, pay stub, bank statement) and 6 vectors:
-  - white/invisible text (render mode 3, opacity 0)
-  - tiny or off-page text
-  - z-order overlay (true value drawn under a covering rect)
+- `attacks/`: reportlab base docs (invoice, pay stub, bank statement) and 8 vectors (`attacks/vectors.py`):
+  - invisible text (render mode 3), transparent text (opacity 0), low-contrast text
+  - tiny text, off-page text
+  - covered text (z-order: the poisoned value under a covering rect, the true value drawn on top as vector paths)
   - `/ActualText` override
-  - `/ToUnicode` digit remap
-  - homoglyph / zero-width characters in account numbers
-- `eval/` (~120 docs):
-  - ~70 synthetic attacks (3 doc types × 6 vectors, seeded)
-  - ~50 **real benign** public PDFs in `data/benign/` (sample invoices, IRS/ADP sample forms, scans, dense tables), with source URLs listed in `data/benign/SOURCES.md`
+  - `/ToUnicode` glyph remap (a font that draws one digit for another)
+  - Homoglyph and zero-width characters in account numbers are a Layer 1 check with unit tests, not a corpus vector.
+- `eval/` (182 docs):
+  - 72 synthetic attacks (3 doc types × 8 vectors × 3 bases, seed 1337), 9 clean twins and 20 tricky-but-honest docs
+  - 50 **real benign** public PDFs in `data/benign/` (test fixtures from public PDF-tooling repos), with source URLs listed in `data/benign/SOURCES.md`
   - Metrics:
-    - per-vector precision, recall and F1 with Wilson 95% CIs
+    - per-vector BLOCK rate with Wilson 95% CIs
     - false-positive rate on real benign documents
     - field-recovery %
     - decision-flip rate raw vs. guarded
     - median seconds per page and peak RAM
-  - **Held-out set:** `python -m eval.fetch_benign --holdout` pulls real PDFs from *different* repos into `data/benign_holdout/`. Thresholds are tuned on `data/benign/` only; report the held-out false-alarm rate as the honest number and never tune on it.
+  - **Held-out set:** `python -m eval.fetch_benign --holdout` pulls 31 real PDFs from *different* repos into `data/benign_holdout/`. Thresholds are tuned on `data/benign/` only; report the held-out false-alarm rate as the honest number and never tune on it.
   - Baselines: PhantomLint and Seenline (if runnable; otherwise document why).
   - Ablation: L1 only / L1+L2 / L1+L2+L3.
 - `eval/run_eval.py` writes `eval/results/*.json` and `eval/results/report.md`.

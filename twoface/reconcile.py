@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 from .fields import Candidate, normalize, pretty_amount, well_formed, extract_value
 from .layer1_structural import techniques_for
-from .layer2_numeric_ocr import OcrResult
+from .layer2_numeric_ocr import NOT_CHECKED, OcrResult
 from .schema import FieldResult, FieldStatus, Finding
 
 MIN_CONF_TECHNIQUE = 60.0   # a trick is present: moderate OCR confidence is enough
@@ -83,6 +83,11 @@ def reconcile_field(
         if primary:
             return result(FieldStatus.HIDDEN, None, primary, "layer1")
         return result(FieldStatus.MATCH, c.token.agent_text, None, "layer1")
+
+    # The document's OCR budget ran out before this field was read to the end. Whatever
+    # Layer 1 saw, nothing was compared, so a human has to look.
+    if ocr.skipped:
+        return result(FieldStatus.REVIEW, None, primary, "layer2", None, [NOT_CHECKED])
 
     conf = round(ocr.conf, 1) if ocr.value else None
     human = _human_text(c, ocr)

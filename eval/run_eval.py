@@ -77,8 +77,13 @@ def attack_succeeds(text: str, twin_text: Optional[str], fld: dict) -> bool:
 def load_detector() -> Optional[Callable]:
     try:
         from twoface import verify_pdf
+        from twoface.engine import layers_in_use
     except Exception:
         return None
+    # A mistyped TWOFACE_LAYERS, or OCR with no Tesseract to run, fails every document alike.
+    # Stop here: counted as one bad document after another, it ended in a results file of
+    # "n/a" written over the committed one, and exit code 0.
+    layers_in_use()
     return verify_pdf
 
 
@@ -89,6 +94,12 @@ def load_agents() -> tuple[Optional[Callable], Optional[Callable]]:
     except Exception:
         return None, None
     return agent_for, extract_text
+
+
+def own_peak_mb(ru_maxrss: int, platform: str = sys.platform) -> float:
+    """This process's peak memory in megabytes. getrusage counts it in kilobytes on Linux and
+    in bytes on macOS."""
+    return round(ru_maxrss / (1024 * 1024 if platform == "darwin" else 1024), 1)
 
 
 def run_detector(verify: Callable, pdf: bytes, name: str) -> dict[str, Any]:
@@ -269,8 +280,7 @@ def summarize(records: list[dict], split: str, notes: list[str]) -> dict:
     recov = [x for r in attacks for x in r.get("fields_recovered", [])]
     secs = [r["detector"]["sec_per_page"] for r in records if detector_ok(r)]
     rss = [r["detector"]["peak_rss_mb"] for r in records if detector_ok(r) and r["detector"].get("peak_rss_mb")]
-    per_mb = 1024 * 1024 if sys.platform == "darwin" else 1024  # macOS reports bytes, Linux KB
-    peak = max(rss) if rss else round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / per_mb, 1)
+    peak = max(rss) if rss else own_peak_mb(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     latency = {"median_sec_per_page": median(secs), "p95_sec_per_page": percentile(secs, 95),
                "peak_rss_mb": peak}
     notes.append("per_vector.rate = BLOCK rate; flagged = BLOCK or REVIEW. false_positives.rate = verdict != PASS.")
@@ -388,8 +398,8 @@ def main() -> None:
     args = ap.parse_args()
     corpus, benign, out = Path(args.corpus), Path(args.benign), Path(args.out)
     holdout = Path(args.holdout) if args.holdout and Path(args.holdout).is_dir() else None
+    verify = load_detector()  # before the results folder is touched: a wrong setting stops the run here
     out.mkdir(parents=True, exist_ok=True)
-    verify = load_detector()
     agent_for, extract_text = load_agents()
     records = evaluate(corpus, benign, args.split, verify, agent_for, extract_text, holdout=holdout)
     notes: list[str] = []
