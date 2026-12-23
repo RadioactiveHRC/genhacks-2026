@@ -117,3 +117,13 @@ def test_a_page_whose_walk_mupdf_ends_is_not_read(monkeypatch):
 
     monkeypatch.setattr(page_reading.PageReading, "_resources", give_up)
     assert assert_not_passed(pdfs.raw_pdf(CLEAN)).fields == []
+
+
+def test_a_warning_from_the_walk_is_the_page_s_and_not_the_next_stream_s():
+    """Blamed on the stream, it would make every other page that uses the stream unread too."""
+    with pymupdf.open(stream=pdfs.raw_pdf(CLEAN), filetype="pdf") as doc:
+        reading = page_reading.PageReading(doc)
+        reading.start()
+        pymupdf.mupdf.fz_warn("an object the walk came across")
+        assert reading._decodes(pymupdf.mupdf.pdf_new_indirect(reading._pdf, 4, 0))
+        assert "an object the walk came across" in reading._heard and not reading.complete()
