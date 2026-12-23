@@ -76,27 +76,35 @@ def _keep_tesseract_temp_files_findable() -> None:
     global _our_temp_folder
     if sys.platform != "darwin":
         return
+
+    def rewritten(folder: str) -> bool:  # the only paths Leptonica rewrites
+        return folder == "/tmp" or folder.startswith("/tmp/")
+
     with _temp_folder_lock:
         current = tempfile.tempdir
-        if current is not None and current != _our_temp_folder:
-            # The program's own choice. Fix it if Leptonica would rewrite it; never take it over.
-            if current == "/tmp" or current.startswith("/tmp/"):
-                tempfile.tempdir = os.path.realpath(current)
-            return
-        # Unset, or our own earlier choice: where would Python put temp files now? Worked out
-        # without touching tempfile.tempdir, which other threads are reading: it only ever
-        # goes from one usable value to another, in one assignment.
-        default = tempfile._get_default_tempdir()
-        if default == "/tmp" or default.startswith("/tmp/"):  # the only paths Leptonica rewrites
-            wanted = os.path.realpath(default)
-            if current != wanted:
-                tempfile.tempdir = wanted
-            _our_temp_folder = wanted
-        elif current is not None:
-            # Our earlier choice, and TMPDIR has changed since: give it up, so the program's
-            # TMPDIR is obeyed again.
-            tempfile.tempdir = None
-            _our_temp_folder = None
+        try:
+            if current is not None:
+                folder = os.fsdecode(current)  # a program may store bytes or a Path there
+                if folder != _our_temp_folder:
+                    # The program's own choice. Fix it if Leptonica would rewrite it, and never
+                    # treat it as ours afterwards, even if we once chose the same folder.
+                    if rewritten(folder):
+                        tempfile.tempdir = os.path.realpath(folder)
+                    _our_temp_folder = None
+                    return
+            # Unset, or our own earlier choice: where would Python put temp files now? Worked
+            # out without touching tempfile.tempdir, which other threads are reading.
+            default = tempfile._get_default_tempdir()
+        except (OSError, TypeError, ValueError):
+            return  # no usable temp folder, or a value nobody can read: OCR reports it field by field
+        wanted = os.path.realpath(default) if rewritten(default) else default
+        if current is None and wanted == default:
+            return  # nothing to fix: leave it undecided, so a TMPDIR set later is still obeyed
+        # tempfile.tempdir only ever goes from one usable folder to another, in one assignment:
+        # to the fixed path, or, when TMPDIR has changed since our choice, to the new folder.
+        if current != wanted:
+            tempfile.tempdir = wanted
+        _our_temp_folder = wanted
 
 
 # Called when twoface is imported and again before each document's OCR (engine.verify_pdf):

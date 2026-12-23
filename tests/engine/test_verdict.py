@@ -1,12 +1,15 @@
 """The verdict's rules: what a document's fields add up to, in which words, and which values
 an agent may act on."""
 
+import re
+
 import pymupdf
 import pytesseract
 
 import pdfs
 from twoface import verify_pdf
 import twoface.engine as engine
+import twoface.layer2_numeric_ocr as layer2
 from twoface.layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult
 from twoface.schema import FieldResult, FieldStatus, Verdict
 from twoface.verdict import decide
@@ -445,6 +448,31 @@ def test_a_longer_number_from_the_second_look_never_replaces_the_first_reading(m
     assert (total.status, total.human_sees, total.ocr_confidence) == (MISMATCH, "$1,250.00", 96.0)
     assert report.verdict == Verdict.BLOCK and report.safe_values["total_due"] == "$1,250.00"
     assert not any("31,250" in line for f in report.fields for line in f.evidence) and "31,250" not in report.summary
+
+
+def test_the_real_second_look_does_not_let_a_glued_neighbour_win(monkeypatch):
+    """The same, one layer down: the real second look runs, and only its two wide crops are
+    made to read a neighbouring "3" glued onto the amount, as they do on a real page that
+    prints a digit beside it. The value handed on must stay the first look's reading."""
+    before = verify_pdf(pdfs.build(pdfs.invisible))
+    real, narrowest, glued = layer2._ocr_box, {}, []
+
+    def with_a_neighbour(page, box, kind, *args, **kwargs):
+        res = real(page, box, kind, *args, **kwargs)
+        line, width = round(box[1]), box[2] - box[0]
+        narrowest[line] = min(narrowest.get(line, width), width)
+        if kind == "amount" and res.all_values and width > narrowest[line] * 1.05:  # a wide crop
+            res.all_values = [re.sub(r"(?=\d)", "3", res.all_values[0], count=1)]
+            res.value = res.all_values[0]
+            glued.append(res.value)
+        return res
+
+    monkeypatch.setattr(layer2, "_ocr_box", with_a_neighbour)
+    report = verify_pdf(pdfs.build(pdfs.invisible))
+    assert len(glued) >= 2 and len(set(glued)) == 1  # the longer number was read twice
+    assert report.verdict == before.verdict == Verdict.BLOCK and report.safe_values == before.safe_values
+    assert [(f.status, f.human_sees) for f in report.fields] == [(f.status, f.human_sees) for f in before.fields]
+    assert glued[0] not in report.safe_values.values() and glued[0].lstrip("$") not in report.summary
 
 
 def test_a_label_that_holds_the_summary_s_own_words_is_printed_as_it_is():

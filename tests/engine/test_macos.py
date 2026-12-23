@@ -93,10 +93,11 @@ def test_a_folder_twoface_chose_is_given_up_when_tmpdir_changes(tmp_path):
     program's, so a TMPDIR set later is obeyed at the next document."""
     code = ("import os, sys, tempfile; import twoface; from twoface.layer2_numeric_ocr import "
             "_keep_tesseract_temp_files_findable as again; first = tempfile.tempdir; os.environ['TMPDIR'] = sys.argv[1]; "
-            "again(); print(first, tempfile.gettempdir())")
+            "again(); print(first, tempfile.tempdir, tempfile.gettempdir())")
     out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=REPO, env=dict(os.environ) | {"TMPDIR": "/tmp"},
                          capture_output=True, text=True, timeout=60)
-    assert out.stdout.split() == ["/private/tmp", str(tmp_path)], out.stderr[-800:]
+    # Straight to the new folder, never through None: another thread may be reading it.
+    assert out.stdout.split() == ["/private/tmp", str(tmp_path), str(tmp_path)], out.stderr[-800:]
 
 
 @mac_only
@@ -123,6 +124,38 @@ def test_a_tmp_folder_the_program_chose_is_fixed_and_stays_the_program_s(tmp_pat
     code = ("import sys, tempfile; import twoface; from twoface.layer2_numeric_ocr import "
             "_keep_tesseract_temp_files_findable as again; tempfile.tempdir = '/tmp'; again(); first = tempfile.tempdir; "
             "again(); again(); print(first, tempfile.tempdir)")
-    out = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=dict(os.environ) | {"TMPDIR": str(tmp_path)},
-                         capture_output=True, text=True, timeout=60)
-    assert out.stdout.split() == ["/private/tmp", "/private/tmp"], out.stderr[-800:]
+    for at_import in (str(tmp_path), "/tmp"):  # "/tmp": twoface had chosen /private/tmp itself before
+        code_ = code.replace("import twoface;", "import os, twoface; os.environ['TMPDIR'] = sys.argv[1];")
+        out = subprocess.run([sys.executable, "-c", code_, str(tmp_path)], cwd=REPO, env=dict(os.environ) | {"TMPDIR": at_import},
+                             capture_output=True, text=True, timeout=60)
+        assert out.stdout.split() == ["/private/tmp", "/private/tmp"], at_import + out.stderr[-800:]
+
+
+@mac_only
+def test_a_temp_folder_given_as_a_path_or_as_bytes_is_read_like_python_reads_it(tmp_path):
+    """tempfile accepts a str, bytes or a Path in tempfile.tempdir. Whatever the program put
+    there, before the import or after it, twoface must not crash on it, and /tmp is fixed."""
+    pdf = tmp_path / "poisoned.pdf"
+    pdf.write_bytes(pdfs.build(pdfs.invisible))
+    for value in ("pathlib.Path(sys.argv[2])", "os.fsencode(sys.argv[2])"):
+        for folder in (str(tmp_path), "/tmp"):
+            for order in ("tempfile.tempdir = {v}; from twoface import verify_pdf; ", "from twoface import verify_pdf; tempfile.tempdir = {v}; "):
+                code = ("import os, pathlib, sys, tempfile; " + order.format(v=value) +
+                        "print(verify_pdf(open(sys.argv[1], 'rb').read()).verdict.value)")
+                out = subprocess.run([sys.executable, "-c", code, str(pdf), folder], cwd=REPO, env=dict(os.environ),
+                                     capture_output=True, text=True, timeout=180)
+                assert out.stdout.strip() == "BLOCK", (value, folder, order, out.stderr[-600:])
+
+
+@mac_only
+def test_no_usable_temp_folder_is_an_ocr_failure_and_not_a_crash(tmp_path):
+    """Every folder Python would try has gone (a full or unmounted disk). The document is
+    then REVIEW, with OCR failed on its fields, as it was before the per-document look."""
+    pdf = tmp_path / "poisoned.pdf"
+    pdf.write_bytes(pdfs.build(pdfs.invisible))
+    code = ("import sys, tempfile; from twoface import verify_pdf; tempfile.tempdir = None; "
+            "tempfile._candidate_tempdir_list = lambda: ['/nonexistent-1', '/nonexistent-2']; "
+            "r = verify_pdf(open(sys.argv[1], 'rb').read()); print(r.verdict.value, 'OCR failed' in r.summary)")
+    out = subprocess.run([sys.executable, "-c", code, str(pdf)], cwd=REPO, env=dict(os.environ),
+                         capture_output=True, text=True, timeout=180)
+    assert out.stdout.split() == ["REVIEW", "True"], out.stdout[-300:] + out.stderr[-800:]
