@@ -23,6 +23,8 @@ Three layers, one page at a time to stay under 512 MB:
 2. **Numeric OCR (Tesseract):** renders only the crops around money-like tokens and reads what is actually painted.
 3. **Vision tiebreaker (optional, off by default):** when OCR and the text layer disagree and Layer 1 found no trick, a vision model can be asked what number the crop shows. It needs an API key and was not used for the numbers above.
 
+One document gets a fixed amount of OCR (600 Tesseract runs or 25 million pixels). A document that needs more gets REVIEW, never PASS, and the numbers that were not compared are marked as such. No document in our benchmark reaches that limit.
+
 `reconcile.py` combines the evidence per field and `verdict.py` decides. One shared Report JSON powers the FastAPI service, the React web demo, an MCP tool, a `@guard` decorator, and a CLI (`python -m twoface`, exit code usable as a CI gate).
 
 ## Challenges

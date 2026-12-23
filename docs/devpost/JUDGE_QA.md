@@ -29,6 +29,9 @@ It is 72 of 72 on attacks we generated ourselves, with a 95% confidence interval
 **Q: Does it run under real conditions?**
 It runs in Docker with 512 MB of memory. On every pull request, CI starts that container, sends it hostile uploads and a burst of requests on a cold start, and checks that it is not killed for memory. In our benchmark run the median was 1.8 s per page and peak memory was 341 MB. Those two numbers are from the benchmark, not from the deployed site.
 
+**Q: What if a document is built to be expensive to check?**
+One document gets a fixed amount of OCR: 600 Tesseract runs or 25 million pixels. Past that, the numbers that were not compared are marked, the verdict is REVIEW and never PASS, and only values the page confirmed are passed on as safe. Uploads are capped at 5 MB and 5 pages. What is not there yet: a time limit around one whole check, so a slow document still makes the next upload wait.
+
 **Q: How do I use it?**
 Python call, `@guard` decorator, REST endpoint, MCP tool (Claude Desktop / Claude Code), or the `python -m twoface` command line, whose exit code can gate a CI job.
 
