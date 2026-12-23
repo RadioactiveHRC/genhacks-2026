@@ -178,7 +178,7 @@ export function HowItWorks() {
       <Reveal><section className="card limits">
         <h2>Limitations</h2>
         <ul>
-          <li>Conventional forgery: if both the pixels and the text layer are edited, the two faces agree.</li>
+          <li>Conventional forgery (both the pixels and the text layer edited).</li>
           <li>Severely degraded or low-DPI scans.</li>
           <li>Vision-only pipelines that never read the text layer.</li>
         </ul>
