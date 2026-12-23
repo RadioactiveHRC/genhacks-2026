@@ -27,6 +27,7 @@ from . import layer3_vision
 from .crops import is_own_label
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
+from .label_check import check_label
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
                                   reread, require_tesseract)
@@ -226,6 +227,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             timings["layer1"] += (time.perf_counter() - t) * 1000
 
             page_fields: list[FieldResult] = []
+            labels_read: dict[tuple[Box, ...], str] = {}  # what OCR read where a label is, by its words' places
             for i, cand in enumerate(cands):
                 ocr = None
                 if run_ocr:
@@ -240,8 +242,13 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                     ocr_errors += ocr.error
                     timings["layer2"] += (time.perf_counter() - t) * 1000
                 over_image = _over_image(cand.token.bbox, images)
-                page_fields.append(reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
-                                                   ocr, vision, over_image=over_image))
+                result = reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
+                                         ocr, vision, over_image=over_image)
+                if run_ocr:
+                    t = time.perf_counter()
+                    result = check_label(page, cand, result, tokens, page_findings, budget, labels_read)
+                    timings["layer2"] += (time.perf_counter() - t) * 1000
+                page_fields.append(result)
             t = time.perf_counter()
             override_numbers += check_overrides(page, page_fields, run_ocr)
             timings["layer1"] += (time.perf_counter() - t) * 1000

@@ -77,6 +77,33 @@ def _threshold(histogram: list[int]) -> int:
     return best
 
 
+def drop_cut_lines(img: Image.Image) -> Image.Image:
+    """Erase the lines above and below that the crop has cut through. Tesseract takes half a line
+    of letters for part of the text and then reads neither line. Only ink that touches the top or
+    bottom edge goes, and only if blank rows separate it from the line in the middle."""
+    level = _threshold(img.histogram())
+    top, bottom = BORDER, img.height - BORDER  # the picture without the blank border
+    rows = list(img.point(lambda v: 255 if v < level else 0).resize((1, img.height), Image.BOX).getdata())
+    runs: list[tuple[int, int]] = []
+    start = None
+    for y in range(top, bottom + 1):
+        inked = y < bottom and rows[y] > 0
+        if inked and start is None:
+            start = y
+        elif not inked and start is not None:
+            runs.append((start, y))
+            start = None
+    middle = (top + bottom) / 2  # the line that was asked for is here, whatever it touches
+    cut_off = [(a, b) for a, b in runs if (a <= top + 1 or b >= bottom - 1) and not a <= middle < b]
+    if not cut_off:
+        return img
+    img = img.copy()
+    draw = ImageDraw.Draw(img)
+    for a, b in cut_off:
+        draw.rectangle([(0, a), (img.width, b)], fill=255)
+    return img
+
+
 def _glyphs(img: Image.Image) -> tuple[Image.Image, list[tuple[int, int]]]:
     """The ink as white on black, and its x-ranges: one per character, or per group that touches."""
     level = _threshold(img.histogram())
