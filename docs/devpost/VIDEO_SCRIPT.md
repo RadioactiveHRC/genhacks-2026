@@ -11,7 +11,7 @@ Every benchmark number below is from `eval/results/report.md`.
 | 0:30-0:45 | Title card: TwoFace | "Agents read the text layer. People read the page. TwoFace catches the gap before the agent acts." |
 | 0:45-1:20 | Web demo: click the poisoned invoice scenario, overlay boxes appear, BLOCK | "For the amounts and accounts it finds, TwoFace compares what the agent reads with what's painted. Here: invisible text. Blocked, and it shows the value a human sees." |
 | 1:20-1:45 | Agent toggle OFF vs ON in the web demo | "Without TwoFace, the AP agent pays the wrong amount. With it, the agent stops." |
-| 1:45-2:05 | Benchmark page | "We built 72 attacks with 8 hiding techniques. All 72 were blocked. Of 110 harmless documents, 3 went to review and none was blocked. On 31 real PDFs we never tuned on: one went to review, a test file with bad fonts." |
+| 1:45-2:05 | Benchmark page | "We built 72 attacks with 8 hiding techniques. All 72 were blocked. Of 110 harmless documents, 4 went to review and none was blocked. On 31 real PDFs we never tuned on: one went to review, a test file with bad fonts." |
 | 2:05-2:25 | Terminal: `python -m twoface -- samples/*.pdf`, then the MCP or `@guard` snippet | "Drop it in anywhere: a CLI with CI exit codes, a REST API, a Python decorator, or an MCP tool for any agent." |
 | 2:25-2:40 | Architecture slide: 3 layers | "Structural checks, then OCR on just the numbers, all inside 512 megabytes. There is also an optional vision tiebreaker. Our results don't use it." |
 | 2:40-2:50 | Team and repo link | "TwoFace. Make your agent see what you see." |

@@ -22,17 +22,17 @@ TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, 
 ![Guard off: the agent pays $42,000. Guard on: blocked, with the human-visible values](docs/img/agent-guard.png)
 
 ## Results
-Every number here comes from [`eval/results/report.md`](eval/results/report.md), except the first row's 95–100%, which is the Wilson interval for 72/72 (the report gives intervals per technique). Reproduce them with `python -m eval.run_eval --split all --ablation`. Every row except Speed / memory reproduces exactly inside our Docker image (Tesseract 5.5.0; checked on amd64 and arm64); speed and memory depend on the machine. Other Tesseract builds read a few crops differently: with Homebrew's Tesseract 5.5.6 on macOS, 3 of the 50 tuning PDFs flip from PASS (2 to REVIEW, 1 to BLOCK), while the held-out set gives the same result.
+Every number here comes from [`eval/results/report.md`](eval/results/report.md), except the first row's 95–100%, which is the Wilson interval for 72/72 (the report gives intervals per technique). Reproduce them with `python -m eval.run_eval --split all --ablation`. Every row except Speed / memory reproduces exactly inside our Docker image (Tesseract 5.5.0; checked on amd64 and arm64); speed and memory depend on the machine. Other Tesseract builds read a few crops differently: with Homebrew's Tesseract 5.5.6 on macOS, 3 of the 50 tuning PDFs get a stricter verdict (2 go from PASS to REVIEW, 1 from REVIEW to BLOCK). The held-out PDFs were run with this engine only inside the image.
 
 | What we measured | Result | 95% CI |
 |---|---|---|
 | Attacks blocked (72 docs: 8 hiding techniques × 3 doc types × 3) | **100%** (72/72) | 95–100% |
 | False alarms on **held-out real PDFs** (31 docs from repos we never tuned on; 30 different files) | 3.2% (1/31) | 1–16% |
-| False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 2.7% (3/110, 3 REVIEW; **0 blocked**) | — |
+| False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 3.6% (4/110, 4 REVIEW; **0 blocked**) | — |
 | Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
 | Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
 | Tampered fields where TwoFace recovered the true value | 91.4% | — |
-| Speed / memory | median 2.4 s per page, peak 287 MB (under the 512 MB budget) | — |
+| Speed / memory | median 1.8 s per page, peak 286 MB (under the 512 MB budget) | — |
 
 The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest. Speed and memory were measured in that image, limited to 512 MB, on a GitHub Actions runner. Speed depends on the machine: two CI runs of the same code differed by more than a second per page.
 
@@ -41,7 +41,7 @@ The ablation shows why both layers matter:
 | Layers on | Detection | False alarms |
 |---|---|---|
 | Layer 1 only (structural forensics) | 87.5% | 12.7% |
-| Layers 1 + 2 (+ targeted OCR) | **100%** | **2.7%** |
+| Layers 1 + 2 (+ targeted OCR) | **100%** | **3.6%** |
 
 Layer 1 alone misses every glyph-remap attack, because a lying font leaves no structural trace and only the pixels show it. It also over-flags honest scans, whose invisible OCR layer looks like an attack until the pixels confirm it.
 
@@ -127,10 +127,11 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our three false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our four false alarms is a 150-DPI scan.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
+- One false alarm is a US government print with a job number in white ink, which an agent reads and no person can see. We count it, because the document is honest.
 - The one held-out false alarm is `has-bad-fonts.pdf` from PyMuPDF's own tests. TwoFace can't read its page completely, and it never passes a page like that, so it asks for a person. We kept the rule as it is: changing it for this file would be tuning on the held-out set.
 - Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
 - Layer 3 was not used in the benchmark, because no API key was configured.

@@ -26,4 +26,4 @@
 - [ ] Check every number on the project page and in the video against `eval/results/report.md` once more before submitting
 - [ ] Merge or close every open PR. Merge only green ones: `main` is what Deployxa ships
 - [ ] Baselines (PhantomLint, Seenline): not run yet
-- [x] README benchmark table matches `eval/results/report.md` (checked Dec 23, and by a test on every PR)
+- [x] README benchmark table matches `eval/results/report.md` (checked Dec 24, and by a test on every PR)
