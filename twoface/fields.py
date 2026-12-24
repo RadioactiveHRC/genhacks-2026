@@ -229,13 +229,10 @@ def _looks_numeric(text: str) -> bool:
     return classify(t) is not None or bool(re.fullmatch(r"[\d$.,%()*/+-]+", t))
 
 
-def _find_label(token: Token, tokens: list[Token], page_rect: Box) -> tuple[str, Optional[Box]]:
-    """Words to the left on the same line (<= 4), else the nearest earlier 'Label:'."""
-    left = [
-        t for t in tokens
-        if t is not token and _plausibly_visible(t, page_rect)
-        and t.bbox[2] <= token.bbox[0] + 2 and _same_line(t.bbox, token.bbox)
-    ]
+def _find_label(token: Token, tokens: list[Token], visible: list[Token], page_rect: Box) -> tuple[str, Optional[Box]]:
+    """Words to the left on the same line (<= 4), else the nearest earlier 'Label:'. `visible`:
+    those of `tokens` that are _plausibly_visible."""
+    left = [t for t in visible if t.bbox[2] <= token.bbox[0] + 2 and t is not token and _same_line(t.bbox, token.bbox)]
     left.sort(key=lambda t: -t.bbox[2])  # nearest first
     picked: list[Token] = []
     prev_x0 = token.bbox[0]
@@ -315,8 +312,11 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
     """Classify every token; keep only financial ones, with labels and names."""
     out: list[Candidate] = []
     counters: dict[str, int] = {}
+    visible = [t for t in tokens if _plausibly_visible(t, page_rect)]
     for at, tok in enumerate(tokens):
-        label, label_bbox = _find_label(tok, tokens, page_rect)
+        if classify(tok.agent_text, "account") is None and classify(tok.raw_text or "", "account") is None:
+            continue  # no label makes this a number, so its label need not be searched for
+        label, label_bbox = _find_label(tok, tokens, visible, page_rect)
         kind = classify(tok.agent_text, label)
         if kind is None and tok.raw_text and tok.raw_text != tok.agent_text:
             # The glyphs may be a number even if the override text is not.
