@@ -26,7 +26,7 @@ def test_the_limits_are_the_ones_the_docs_give():
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.setenv("TWOFACE_MOCK", "1")
-    api._verify_cache.clear(); api._agent_cache.clear(); api._assets_cache.clear()
+    api._verify_cache.clear(); api._agent_cache.clear(); api._pdf_cache.clear()
     return TestClient(api.app)
 
 

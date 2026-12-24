@@ -44,7 +44,7 @@ const form = (file: File): FormData => {
 };
 
 export const getScenarios = async (): Promise<Scenario[]> => (await request("/api/scenarios")).json();
-export const getHealth = async (): Promise<{ ok: boolean; mock: boolean }> => (await request("/api/health")).json();
+export const getHealth = async (): Promise<{ ok: boolean; mock: boolean; stored_demos?: boolean }> => (await request("/api/health")).json();
 
 export const verify = async (s: Source): Promise<VerifyResponse> =>
   (s.kind === "scenario"

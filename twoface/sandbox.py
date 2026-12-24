@@ -397,8 +397,9 @@ def child_main() -> None:
     tempfile.tempdir = header["tmp"]  # pytesseract's files too: the server removes this folder
     _give_way()
     try:
-        from . import api
+        from . import api, ocr_library
 
+        ocr_library.load()  # once, instead of one start of the program per number; for "ping" too, to measure it
         result = {} if header["job"] == "ping" else api.UPLOAD_JOBS[header["job"]](pdf, **header["args"])
         text = json.dumps(result).encode()
         parts = [b'{"ok": true, "result": ', text, b', "peak": %d}' % _own_peak()]

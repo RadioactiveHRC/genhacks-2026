@@ -24,6 +24,7 @@ from typing import Callable, Optional
 import pymupdf
 from PIL import Image, ImageOps
 
+from . import ocr_library
 from .crops import (DPI, SMALL_DPI, crop_boxes, digits_after_mask, display_clip, dpi_for, label_region, line_height,
                     rotations, widen)
 from .errors import SettingError
@@ -219,7 +220,7 @@ def require_tesseract() -> None:
     and the health check still listed layer 2. Asked once: after the first yes this costs nothing.
     """
     global _tesseract_answers
-    if _tesseract_answers:
+    if _tesseract_answers or ocr_library.in_use():
         return
     import pytesseract
 
@@ -246,7 +247,10 @@ def _tesseract(img: Image.Image, kind: str, fallbacks: bool = True, psm: Optiona
         if budget is not None:
             budget.take(img.width * img.height)
         try:
-            data = pytesseract.image_to_data(img, config=cfg, output_type=Output.DICT, timeout=TESSERACT_TIMEOUT)
+            if ocr_library.in_use():  # an upload in the sandbox: the same readings without a start per picture
+                data = ocr_library.image_to_data(img, mode, whitelist, TESSERACT_TIMEOUT)
+            else:
+                data = pytesseract.image_to_data(img, config=cfg, output_type=Output.DICT, timeout=TESSERACT_TIMEOUT)
         except RuntimeError as exc:
             if not _timed_out(exc):
                 raise

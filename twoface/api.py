@@ -28,7 +28,7 @@ from agents import guarded
 from agents.base import AP_AGENT, UNDERWRITER
 from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
-from twoface import __version__, sandbox, verify_pdf
+from twoface import __version__, sandbox, stored, verify_pdf
 from twoface.engine import layers_in_use
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
 from twoface.gate import MAX_BYTES, MAX_UPLOADS_IN_FLIGHT, TOO_LARGE_MESSAGE, UploadGate, UploadQueue
@@ -67,12 +67,10 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         # stops the start, with the reason in the log.
         # Started anyway, the site would look healthy while it quietly skipped a layer.
         layers_in_use()
+        stored.load()
         await run_in_threadpool(_probe_engine)
     if limits is not None:  # in mock mode too: uploads are still opened and drawn there
         await run_in_threadpool(sandbox.check_start, limits)
-    if os.environ.get("TWOFACE_WARM", "").strip() == "1":
-        # A daemon thread, so the site answers while this runs and a stop does not wait for it.
-        threading.Thread(target=_warm_scenarios, name="warm-scenarios", daemon=True).start()
     yield
 
 
@@ -91,7 +89,7 @@ app.add_middleware(
 # Scenario results are deterministic, so we compute them once.
 _verify_cache: dict[str, dict] = {}
 _agent_cache: dict[tuple[str, bool], dict] = {}
-_assets_cache: dict[str, tuple[bytes, Report, list[str], bool]] = {}
+_pdf_cache: dict[str, bytes] = {}
 # PyMuPDF is not thread-safe, and one PDF at a time keeps us inside 512 MB.
 _pdf_lock = threading.RLock()
 
@@ -366,41 +364,18 @@ def _scenario(scenario_id: str) -> dict:
 
 
 def _scenario_assets(scenario_id: str) -> tuple[bytes, Report, list[str], bool]:
-    """(pdf bytes, report, agent text per page, mock?) for a scenario, worked out now."""
+    """(pdf bytes, report, agent text per page, mock?) for a scenario, cached."""
     _scenario(scenario_id)
     if not _forced_mock():
         try:
             pdf = scenario_pdf(scenario_id)
-            report = verify_pdf(pdf, filename=f"{scenario_id}.pdf")
+            report = stored.report_for(pdf) or verify_pdf(pdf, filename=f"{scenario_id}.pdf")
             return pdf, report, extract_text(pdf, "pypdf"), False
         except NotImplementedError:
             pass
     report = _load_fixture(scenario_id)
     pdf = _mock_pdf(report)
     return pdf, report, [_mock_agent_text(report)], True
-
-
-def _cached_assets(scenario_id: str) -> tuple[bytes, Report, list[str], bool]:
-    """_scenario_assets, worked out once. The check is the slow part, so the PDF, the verdict
-    and both agent runs of a scenario share one."""
-    key = f"{scenario_id}|{_mock_mode()}"
-    if key not in _assets_cache:
-        with _pdf_lock:
-            if key not in _assets_cache:  # another request may have built it while we waited
-                _assets_cache[key] = _scenario_assets(scenario_id)
-    return _assets_cache[key]
-
-
-def _warm_scenarios() -> None:
-    """Fill the scenario caches before the first visitor (TWOFACE_WARM=1, set in the Docker image).
-    On the live server's small CPU one cold scenario took 33 to 75 s."""
-    for scenario in SCENARIOS:
-        try:
-            verify_scenario(scenario["id"])
-            for guard in (False, True):
-                agent_scenario(scenario["id"], guard)
-        except Exception:  # noqa: BLE001 - the first visitor's click will try again and get the error
-            log.exception("could not prepare scenario %s", scenario["id"])
 
 
 # --------------------------------------------------------------------------- routes
@@ -419,7 +394,7 @@ async def health() -> dict:
     # cannot pass for a healthy one. After the start it reads the environment and one flag
     # (Tesseract answered): still nothing to wait for.
     return {"ok": True, "version": __version__, "mock": mock, "layers": [] if mock else layers_in_use(),
-            "sandbox": boxed}
+            "sandbox": boxed, "stored_demos": not mock and stored.in_use()}
 
 
 @app.get("/api/scenarios")
@@ -429,7 +404,11 @@ async def scenarios() -> list[dict]:
 
 @app.get("/api/scenarios/{scenario_id}/pdf")
 def scenario_pdf_route(scenario_id: str) -> Response:
-    return Response(_cached_assets(scenario_id)[0], media_type="application/pdf",
+    if scenario_id not in _pdf_cache:
+        with _pdf_lock:
+            if scenario_id not in _pdf_cache:  # another request may have built it while we waited
+                _pdf_cache[scenario_id] = _scenario_assets(scenario_id)[0]
+    return Response(_pdf_cache[scenario_id], media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{scenario_id}.pdf"'})
 
 
@@ -439,7 +418,8 @@ def verify_scenario(scenario_id: str) -> dict:
     if key not in _verify_cache:
         with _pdf_lock:
             if key not in _verify_cache:  # another request may have filled it while we waited
-                pdf, report, text, mock = _cached_assets(scenario_id)
+                pdf, report, text, mock = _scenario_assets(scenario_id)
+                _pdf_cache[scenario_id] = pdf
                 _verify_cache[key] = _build_response(report, pdf, text, mock)
     return _verify_cache[key]
 
@@ -460,7 +440,7 @@ def agent_scenario(scenario_id: str, guard: bool = Query(False)) -> dict:
         with _pdf_lock:
             if key not in _agent_cache:  # another request may have filled it while we waited
                 scenario = _scenario(scenario_id)
-                pdf, report, text, mock = _cached_assets(scenario_id)
+                pdf, report, text, mock = _scenario_assets(scenario_id)
                 run = guarded.run(pdf, scenario["agent"], guard, report=report, text="\n".join(text))
                 out = run.to_dict()
                 if mock:
