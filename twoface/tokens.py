@@ -112,7 +112,19 @@ def build_tokens(page: "pymupdf.Page") -> list[Token]:
     # Pass 1: same place, one-to-one (prefer identical strings).
     match: dict[int, list[int]] = {}   # raw index -> default indices
     used_default: set[int] = set()
+    # Nearly every word is the same in both passes, and then no other can match it better. Only the
+    # rest is compared with every word of the page.
+    twins: dict[tuple[Box, str], list[int]] = {}
+    for i in reversed(range(len(default))):
+        twins.setdefault((default[i].bbox, default[i].text), []).append(i)
     for ri, rw in enumerate(raw):
+        same = twins.get((rw.bbox, rw.text), [])
+        while same and same[-1] in used_default:
+            same.pop()
+        if same and area(rw.bbox) > 0:
+            match[ri] = [same.pop()]
+            used_default.add(match[ri][0])
+            continue
         best, best_score = None, 0.0
         for i, dw in enumerate(default):
             if i in used_default:

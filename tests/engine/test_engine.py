@@ -7,7 +7,7 @@ import pytest
 from reportlab.pdfgen import canvas
 
 import pdfs
-from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, render, verify_pdf
+from twoface import NotAPDF, PDFTooLarge, TooManyPages, engine, fields, render, tokens, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
 from twoface.errors import SettingError, TwoFaceError
 from twoface.fields import dedupe_names
@@ -320,6 +320,33 @@ def test_searchable_scan_has_findings_but_passes():
 
 
 # ---- input limits ----------------------------------------------------------------
+
+def test_a_dense_page_is_not_compared_word_by_word_with_itself(monkeypatch):
+    """A page of 1,154 words took over a second before any OCR: each word was held against every
+    other one, twice, and a label was searched for each word and not only for each number."""
+    page = pymupdf.open().new_page(width=612, height=792)
+    for row in range(60):
+        page.insert_text((40, 40 + 12 * row), "Paper, white, 500 sheets a box", fontsize=8)
+        page.insert_text((400, 40 + 12 * row), f"$1,204.{row:02d}", fontsize=8)
+    compared, searched, find_label = [], [], fields._find_label
+    monkeypatch.setattr(tokens, "iou", lambda a, b: compared.append(a) or 0.0)
+    monkeypatch.setattr(fields, "_find_label", lambda t, *a: searched.append(t.agent_text) or find_label(t, *a))
+    words = tokens.build_tokens(page)
+    found = fields.find_candidates(words, tuple(page.rect))
+    assert len(words) == 420 and all(w.agent_text == w.raw_text for w in words) and not compared
+    assert searched == [c.token.agent_text for c in found] == [f"$1,204.{row:02d}" for row in range(60)]
+
+
+def test_words_at_one_place_are_still_matched_one_to_one():
+    """The same number twice at one place, and a word whose text /ActualText changes."""
+    page = pymupdf.open(stream=pdfs.raw_pdf(
+        b"BT /F1 12 Tf 50 700 Td (Total: $5.00) Tj ET BT /F1 12 Tf 50 600 Td (Due:) Tj ET "
+        b"/Span <</ActualText ($9.00)>> BDC BT /F1 12 Tf 90 600 Td ($5.00) Tj ET EMC "
+        b"BT /F1 12 Tf 50 500 Td (Net: $7.00) Tj ET BT /F1 12 Tf 50.4 500 Td (Net: $7.00) Tj ET"))[0]
+    words = [(w.agent_text, w.raw_text) for w in tokens.build_tokens(page)]
+    assert words.count(("$9.00", "$5.00")) == 1 and words.count(("$5.00", "$5.00")) == 1, words
+    assert words.count(("$7.00", "$7.00")) == 2 and len(words) == 8, words
+
 
 def test_size_cap():
     with pytest.raises(PDFTooLarge):
