@@ -56,4 +56,13 @@ ENV MALLOC_MMAP_THRESHOLD_=1048576
 # gigabytes, or hold the server for over a minute. Off unless set: the tests patch names
 # inside twoface.api, and a patch cannot reach a child process.
 ENV TWOFACE_SANDBOX=1
+# 90 seconds for one upload, not the default 60. On Deployxa's free plan (half a CPU) our poisoned
+# sample invoice needs about a minute. The proxy in front of the site gave up after about 125 s
+# (measured on Dec 23), and that includes the upload itself and the wait in the queue.
+ENV TWOFACE_SANDBOX_SECONDS=90
+# Check the three demo documents now, with the engine this image ships, and let the demo routes
+# use the reports: live, one demo click took 28 to 75 s on that plan. The build fails if a demo
+# does not get its expected verdict. (twoface/stored.py)
+RUN python -m twoface.stored /app/stored-demos.json
+ENV TWOFACE_STORED_DEMOS=/app/stored-demos.json
 CMD sh -c "uvicorn twoface.api:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"

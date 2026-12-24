@@ -28,7 +28,7 @@ from agents import guarded
 from agents.base import AP_AGENT, UNDERWRITER
 from agents.extract import extract_text
 from attacks.scenarios import SCENARIOS, scenario_pdf
-from twoface import __version__, sandbox, verify_pdf
+from twoface import __version__, sandbox, stored, verify_pdf
 from twoface.engine import layers_in_use
 from twoface.errors import NotAPDF, PDFTooLarge, TooManyPages, TwoFaceError
 from twoface.gate import MAX_BYTES, MAX_UPLOADS_IN_FLIGHT, TOO_LARGE_MESSAGE, UploadGate, UploadQueue
@@ -67,6 +67,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         # stops the start, with the reason in the log.
         # Started anyway, the site would look healthy while it quietly skipped a layer.
         layers_in_use()
+        stored.load()
         await run_in_threadpool(_probe_engine)
     if limits is not None:  # in mock mode too: uploads are still opened and drawn there
         await run_in_threadpool(sandbox.check_start, limits)
@@ -368,7 +369,7 @@ def _scenario_assets(scenario_id: str) -> tuple[bytes, Report, list[str], bool]:
     if not _forced_mock():
         try:
             pdf = scenario_pdf(scenario_id)
-            report = verify_pdf(pdf, filename=f"{scenario_id}.pdf")
+            report = stored.report_for(pdf) or verify_pdf(pdf, filename=f"{scenario_id}.pdf")
             return pdf, report, extract_text(pdf, "pypdf"), False
         except NotImplementedError:
             pass
@@ -393,7 +394,7 @@ async def health() -> dict:
     # cannot pass for a healthy one. After the start it reads the environment and one flag
     # (Tesseract answered): still nothing to wait for.
     return {"ok": True, "version": __version__, "mock": mock, "layers": [] if mock else layers_in_use(),
-            "sandbox": boxed}
+            "sandbox": boxed, "stored_demos": not mock and stored.in_use()}
 
 
 @app.get("/api/scenarios")

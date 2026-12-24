@@ -6,6 +6,8 @@ TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, 
 
 > GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic demo and attack documents · built with Claude Code
 
+**Live demo:** <https://genhacks-2026.deployxa.online>. It runs on a small free server (half a CPU), so the three samples there show results our engine stored when the site was built. A PDF you upload is checked live, which can take over a minute there; in our benchmark on a GitHub Actions runner a page took 1.8 s.
+
 <img src="docs/img/demo-invoice.png" width="720" alt="TwoFace demo: the human sees $4,200.00, the AI agent reads $42,000.00">
 
 ## The attack
@@ -114,7 +116,7 @@ python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
 python -m eval.run_eval --split all --ablation   # rewrites eval/results/; check `git diff` before committing
 ```
 
-**Upload sandbox.** The Docker image checks each uploaded PDF in a child process that is killed when it takes too much memory or time, or answers with too much: a few KB of PDF can otherwise take the whole server down. Settings: `TWOFACE_SANDBOX` (1 = on; off outside Docker), `TWOFACE_SANDBOX_MB` (300) and `TWOFACE_SANDBOX_SECONDS` (60); see [docs/API.md](docs/API.md). It limits what one upload can cost. It is not a defence against a bug in MuPDF that lets a file run code, and a slow file can still hold the upload queue for up to the time limit.
+**Upload sandbox.** The Docker image checks each uploaded PDF in a child process that is killed when it takes too much memory or time, or answers with too much: a few KB of PDF can otherwise take the whole server down. Settings: `TWOFACE_SANDBOX` (1 = on; off outside Docker), `TWOFACE_SANDBOX_MB` (300) and `TWOFACE_SANDBOX_SECONDS` (60; the image sets 90); see [docs/API.md](docs/API.md). It limits what one upload can cost. It is not a defence against a bug in MuPDF that lets a file run code, and a slow file can still hold the upload queue for up to the time limit.
 
 ## Prior work and how TwoFace differs
 | Work | Focus | What TwoFace adds |
