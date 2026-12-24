@@ -67,7 +67,7 @@ def test_an_override_of_a_number_is_still_a_mismatch():
 
 @pytest.mark.parametrize("limit, there", [
     ("$9,300.00", ""), ("$9,300.00", " "), ("$9,300.00", "9,300.00"), ("$9,300.00", "$9,300.00."),
-    ("$99,300.00", "99,300.00")])
+    ("$99,300.00", "99,300.00"), ("$9,300.00", "$9 300.00")])
 def test_a_number_printed_in_another_row_does_not_confirm_the_added_one(limit, there):
     """`there` is what /ActualText says in the row where the number is really printed."""
     pdf = make.override("Total Due: $9,300.00 was:", limit=limit, also=((there, limit),))

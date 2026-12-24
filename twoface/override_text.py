@@ -103,8 +103,9 @@ def override_only(page: "pymupdf.Page") -> list[OverrideNumber]:
         return []
     said, drawn = _numbers(text), _numbers(drawn_text)
     extra = Counter(map(_value, said)) - Counter(map(_value, drawn))
-    moved = [] if extra else _out_of_order(said, drawn)  # from its own place to another number's label
-    extra += Counter(map(_value, set(moved)))
+    # Those that went from their own place to another number's label.
+    moved = set(map(_value, _out_of_order([n for n in said if not extra[_value(n)]], drawn)))
+    extra += Counter(moved)
     shapes = _uncoded(drawn_text)
     added = []
     for n in said:
@@ -122,7 +123,9 @@ def override_only(page: "pymupdf.Page") -> list[OverrideNumber]:
         everywhere = tuple((page.rect * page.derotation_matrix).normalize())
         return [OverrideNumber(n, "", everywhere) for n in added]  # type: ignore[arg-type]
     found = _find(page, extra)
-    return found[:1] if moved else found  # of the two that changed places, the one with no room of its own
+    # Of the two that changed places, the one with no room of its own.
+    first = next((n for n in found if _value(n.text) in moved), None)
+    return [n for n in found if n is first or _value(n.text) not in moved]
 
 
 def _find(page: "pymupdf.Page", extra: Counter) -> list[OverrideNumber]:
