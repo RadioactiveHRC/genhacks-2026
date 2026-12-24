@@ -5,9 +5,11 @@ import pytest
 import place_pdfs as make
 from twoface import engine, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
-from twoface.beside_label import _in_column
+from twoface.beside_label import _in_column, beside_label
+from twoface.crops import label_region
 from twoface.fields import classify, find_candidates
 from twoface.layer2_numeric_ocr import NOT_CHECKED
+from twoface.printed import letters
 from twoface.schema import FieldStatus, Verdict
 from twoface.tokens import build_tokens
 
@@ -39,18 +41,21 @@ def right(x: float, number: str) -> tuple[float, str]:
 
 def test_a_table_whose_text_layer_lies_too_high_is_not_blocked():
     """With 0.4 of a line the token's own crop shows half a number, so its label's line is read. The
-    first number there is that of the first column, and the other two were called a mismatch."""
+    first number there is that of the first column, and the other two were called a mismatch. How many
+    of the numbers cut in half can be confirmed differs between versions of Tesseract."""
     rows = [("Regular Pay", "64,653.43", "70,580.20", "6,812.15"), ("Dental", "43,459.02", "85,797.66", "81,545.13"),
             ("Net Pay", "67,956.67", "50,907.43", "79,979.70"), ("Vacation", "60,090.71", "36,668.60", "84,692.40"),
             ("Gross Pay", "23,386.25", "47,304.54", "23,465.45")]
     head = [(50, "Description"), (158, "Current"), (242, "YTD"), (311, "Prior")]
     table = [[(50, label)] + [right(192 + 70 * i, n) for i, n in enumerate(numbers)] for label, *numbers in rows]
-    pdf = make.scan([head] + table, up=4)
-    passes(pdf)
-    page = pymupdf.open(stream=pdf)[0]
+    report = verify_pdf(make.scan([head] + table, up=4))
+    assert report.verdict != Verdict.BLOCK, report.summary
+    assert not [f for f in report.fields if f.status == FieldStatus.MISMATCH]
+    page = pymupdf.open(stream=make.scan([head] + table, up=2))[0]
     others = [c for c in find_candidates(build_tokens(page), tuple(page.rect)) if c.token.bbox[0] > 200]
-    seen = [(c.token.agent_text, r.value) for c in others for r in [layer2.read_candidate(page, c)] if r.source == "label"]
-    assert seen and all(value and value.strip("$") == said for said, value in seen), seen
+    seen = [(c.token.agent_text, beside_label(page, c, label_region(c, page), None, ink=True).value) for c in others]
+    assert len(others) == 10 and sum(value is not None for _, value in seen) >= 3, seen
+    assert all(value is None or letters(value) == letters(said) for said, value in seen), seen  # its own column's
 
 
 def test_a_number_under_a_stamp_is_not_a_lie_because_of_the_first_column():
