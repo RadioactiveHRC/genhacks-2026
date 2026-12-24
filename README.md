@@ -6,6 +6,8 @@ TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, 
 
 > GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic demo and attack documents · built with Claude Code
 
+**Live demo:** <https://genhacks-2026-f67a170f.deployxa.online>. It runs on a small free server, so checking your own upload there can take a minute, or be stopped at the 60-second limit; the three demo scenarios are prepared when the server starts.
+
 <img src="docs/img/demo-invoice.png" width="720" alt="TwoFace demo: the human sees $4,200.00, the AI agent reads $42,000.00">
 
 ## The attack

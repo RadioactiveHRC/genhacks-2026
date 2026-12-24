@@ -2,7 +2,9 @@
 
 > Draft for the Devpost project page. Every number comes from `eval/results/report.md` (CI's run of Dec 24). If the benchmark is run again, check the numbers before you paste. They reproduce inside our Docker image (Tesseract 5.5.0); other Tesseract builds read a few crops differently.
 >
-> Before you paste: add the live demo URL, add Deployxa to "Built with" once the site runs there, and pick the track **AI, Agentic Systems, Cybersecurity, and Dev Tools**.
+> Before you paste: pick the track **AI, Agentic Systems, Cybersecurity, and Dev Tools**.
+
+**Live demo:** https://genhacks-2026-f67a170f.deployxa.online
 
 ## Inspiration
 AI agents now pay invoices, check pay stubs and underwrite loans by reading PDFs. They read the **text layer**. Humans read the **rendered page**. Those can be made to disagree: white text, invisible render mode, a shape drawn over a number, or a font that draws a "2" for the character "9". A human approves the invoice they see; the agent pays the one it reads.
@@ -49,7 +51,7 @@ What it recognises today is US-style: amounts like $4,200.00, account and routin
 A head-to-head test against PhantomLint and Seenline (we have not run them yet), more document types such as W-2s, 1099s and receipts, and measuring the optional vision tiebreaker.
 
 ## Built with
-Python, PyMuPDF, Tesseract (via pytesseract), Pillow, Pydantic, FastAPI, Uvicorn, python-multipart, httpx, the MCP Python SDK, pypdf, reportlab and fontTools (to build the test PDFs), pikepdf and pytest (tests), React, TypeScript, Vite, Node.js, Docker, GitHub Actions, and the DejaVu Sans fonts.
+Python, PyMuPDF, Tesseract (via pytesseract), Pillow, Pydantic, FastAPI, Uvicorn, python-multipart, httpx, the MCP Python SDK, pypdf, reportlab and fontTools (to build the test PDFs), pikepdf and pytest (tests), React, TypeScript, Vite, Node.js, Docker, Deployxa (hosting), GitHub Actions, and the DejaVu Sans fonts.
 
 The real test PDFs come from the public test folders of open-source projects: camelot, docling, invoice2data, Mustang, pdfminer.six, pdfplumber, PyMuPDF, pypdf, tabula-java and Unstructured. Each file is credited in `data/benign/SOURCES.md` and `data/benign_holdout/SOURCES.md`. All attack documents are synthetic, with fictional people and accounts. The real harmless PDFs are public test files from those projects; some contain names and amounts that were already public there. We don't redistribute them: the fetch scripts download them.
 
