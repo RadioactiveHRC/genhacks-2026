@@ -198,6 +198,7 @@ class Candidate:
     masked: int  # masked_digits() of the agent's text; 0 for a number shown whole
     label_bbox: Optional[Box]  # last word of the label (for label-anchored recovery)
     in_sentence: bool = False  # the label is a lower-case piece of the sentence that the number stands in
+    said_before: str = ""  # the words an agent reads right before the number, wherever they stand on the page
 
     @property
     def agent_norm(self) -> str:
@@ -299,11 +300,22 @@ def _in_sentence(label: str, label_bbox: Optional[Box], token: Token, tokens: li
     return last is not None and not last.agent_text.endswith(":") and _same_line(label_bbox, token.bbox) and gap < 0.8 * height
 
 
+def _said_before(at: int, tokens: list[Token]) -> str:
+    """Up to four words before token number `at` in reading order, back to the last number."""
+    words: list[str] = []
+    for tok in reversed(tokens[max(0, at - 12):at]):
+        if any(ch.isdigit() for ch in tok.agent_text) or len(words) == 4:
+            break
+        if tok.agent_text.strip():
+            words.insert(0, tok.agent_text)
+    return " ".join(words)
+
+
 def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
     """Classify every token; keep only financial ones, with labels and names."""
     out: list[Candidate] = []
     counters: dict[str, int] = {}
-    for tok in tokens:
+    for at, tok in enumerate(tokens):
         label, label_bbox = _find_label(tok, tokens, page_rect)
         kind = classify(tok.agent_text, label)
         if kind is None and tok.raw_text and tok.raw_text != tok.agent_text:
@@ -314,7 +326,7 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
         counters[kind] = counters.get(kind, 0) + 1
         name = snake_case(label) or f"{kind}_{counters[kind]}"
         out.append(Candidate(tok, kind, label, name, masked_digits(tok.agent_text), label_bbox,
-                             _in_sentence(label, label_bbox, tok, tokens)))
+                             _in_sentence(label, label_bbox, tok, tokens), _said_before(at, tokens)))
     return out
 
 

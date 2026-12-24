@@ -81,7 +81,9 @@ def reconcile_field(
         f = FieldResult(**base, human_sees=human, status=status, attack_type=attack,
                         evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
         f._behind = "page" if on_scan else "picture" if over_image else ""
-        f._in_sentence = c.in_sentence
+        f._in_sentence, f._said_before = c.in_sentence, c.said_before
+        # Agents read a number where nothing at all is printed. Layer 1 need not know the trick.
+        f._never_minor = status == FieldStatus.REVIEW and ocr is not None and ocr.blank
         return f
 
     # Layer 2 switched off: any technique means we cannot vouch for the number. Nobody looked
@@ -117,17 +119,26 @@ def reconcile_field(
             extra.append("Confirmed on a second, sharper reading of the pixels.")
         return result(FieldStatus.MATCH, c.token.agent_text, None, "layer2", conf, extra)
 
+    def scan_noise(seen_norm: str) -> bool:
+        return over_image and set(techniques) <= SCAN_TECHNIQUES and _scan_noise(c.kind, agent_norm, seen_norm)
+
     # --- they differ, or nothing is visible ---
     if primary:
         if ocr_norm is None:
             if ocr.ink:
-                return result(FieldStatus.REVIEW, None, primary, "layer2", None,
-                              ["Something is printed here but OCR could not read it."])
+                f = result(FieldStatus.REVIEW, None, primary, "layer2", None,
+                           ["Something is printed here but OCR could not read it."])
+                # Another number stands beside the label. While this one cannot be read, that proves
+                # no lie, but it is a disagreement: an unimportant label must not wave it through.
+                other = normalize(c.kind, ocr.beside, c.masked) if ocr.beside else None
+                if other is not None and ocr.beside_conf >= MIN_CONF_TECHNIQUE and not scan_noise(other):
+                    f._never_minor = True
+                return f
             return result(FieldStatus.HIDDEN, None, primary, "layer1", None,
                           ["Nothing visible on the page shows this value."])
         if ocr.conf < MIN_CONF_TECHNIQUE:
             return result(FieldStatus.REVIEW, human, primary, "layer2", conf, [seen] + ["OCR confidence is low."])
-        if over_image and set(techniques) <= SCAN_TECHNIQUES and _scan_noise(c.kind, agent_norm, ocr_norm):
+        if scan_noise(ocr_norm):
             # Searchable scans legitimately hide an OCR text layer over the page
             # image, and two OCR engines often disagree on one blurry character.
             # Ask a human instead of accusing the document.

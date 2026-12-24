@@ -28,7 +28,7 @@ from .crops import (DPI, SMALL_DPI, crop_boxes, digits_after_mask, display_clip,
                     rotations, widen)
 from .errors import SettingError
 from .fields import Candidate, extract_value, normalize, values_in
-from .printed import BORDER, Word, cut, pieces, remove_rules, which_piece
+from .printed import BORDER, Word, cut, is_blank, pieces, remove_rules, which_piece
 from .render import MAX_CROP_PIXELS, render_capped
 from .tokens import Box
 
@@ -119,7 +119,10 @@ class OcrResult:
     value: Optional[str] = None     # first well-shaped value of the token's kind
     conf: float = 0.0
     ink: bool = False               # was anything printed in the crop?
+    blank: bool = False             # nothing at all is printed at the number's own spot, not even in pale gray
     source: str = "crop"            # "crop" | "label" | "reread" | "none"
+    beside: Optional[str] = None    # another number of the label's line, when this one could not be read
+    beside_conf: float = 0.0
     png: Optional[bytes] = None     # the crop, for the Layer-3 tiebreaker
     error: bool = False
     skipped: bool = False           # not read, or not read to the end: the document's OCR budget was spent
@@ -286,7 +289,7 @@ def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI, psm: Opt
     # A blank crop (no ink) can't hide a value, so don't spend fallback calls on it.
     text, conf, words = _tesseract(img, kind, fallbacks=ink, psm=psm, budget=budget)
     values = values_in(kind, text, [w.text for w in words])
-    result = OcrResult(text=text, value=extract_value(kind, text), conf=conf, ink=ink, png=_png(img),
+    result = OcrResult(text=text, value=extract_value(kind, text), conf=conf, ink=ink, blank=is_blank(img), png=_png(img),
                        all_values=values, places=[(0, w.x0, w.x1, w.text) for w in words])
     if words and (apart or (agrees and any(map(agrees, values)))):
         found = pieces(img)
@@ -344,12 +347,13 @@ def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBu
         if with_value:
             return max(with_value, key=lambda r: r.conf)
         # Nothing readable at the token's own spot: remember if ink was there.
-        best = OcrResult(source="none", ink=any(r.ink for r in results))
+        best = OcrResult(source="none", ink=any(r.ink for r in results), blank=all(r.blank for r in results))
         region = label_region(cand, page)
         if region is not None:
             from .beside_label import beside_label  # it needs this module's _ocr_box
             rec = beside_label(page, cand, region, budget, best.ink)
             if rec is not None:
+                rec.blank = best.blank
                 return rec
         return best
     except OcrBudgetSpent:

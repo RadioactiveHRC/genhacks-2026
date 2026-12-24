@@ -36,8 +36,13 @@ def beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Opt
             rec.value, rec.all_values, rec.source = next(filter(layer2._agrees(cand), column)), column, "label"
             return rec
     near = _first_number(page, cand, region, rec, budget)
+    if not (place and ink) or layer2._agrees(cand)(near.value or ""):
+        return near
     # Something is printed at the token's own spot, so another number of the line proves no lie.
-    return layer2.unclear() if place and ink and not layer2._agrees(cand)(near.value or "") else near
+    # It is no agreement either: the field stays open, and is never a minor one (reconcile.py).
+    result = layer2.unclear()
+    result.beside, result.beside_conf = near.value, near.conf
+    return result
 
 
 def _in_column(rec: layer2.OcrResult, place: Box, kind: str) -> list[str]:

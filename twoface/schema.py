@@ -88,9 +88,12 @@ class FieldResult(BaseModel):
     ocr_confidence: Optional[float] = Field(default=None, description="Tesseract confidence, 0-100.")
     decided_by: Literal["layer1", "layer2", "layer3", "fallback"] = "layer2"
     # For verdict.is_critical only, and never part of the JSON: what lies behind the text ("page" is a
-    # scan of the whole page, "picture" a smaller image), and whether the label is running text.
+    # scan of the whole page, "picture" a smaller image), whether the label is running text, the
+    # words an agent reads before the number, and whether the page itself speaks against it.
     _behind: Literal["", "picture", "page"] = PrivateAttr(default="")
     _in_sentence: bool = PrivateAttr(default=False)
+    _said_before: str = PrivateAttr(default="")
+    _never_minor: bool = PrivateAttr(default=False)
 
 
 class PageInfo(BaseModel):

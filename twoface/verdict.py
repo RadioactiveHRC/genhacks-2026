@@ -63,19 +63,28 @@ _HIDING = HIDING - {"invisible_text"}
 _ENDS_MID_SENTENCE = re.compile(r"(?<![a-z])(?:a|an|and|above|below|of|or|over|than|the|under)\W*$")
 
 
+def _clean(label: str) -> str:
+    """An invisible character inside "total" must not stop the word from being found."""
+    return "".join(c for c in unicodedata.normalize("NFKC", label) if unicodedata.category(c) != "Cf")
+
+
 def is_critical(f: FieldResult) -> bool:
     """Fields an AI agent typically acts on (pays, approves, transfers to). Asked only about
     fields the page did not confirm.
 
-    Bank accounts and routing numbers always count, dates never. Money counts when its printed
-    label says total / due / balance / net pay etc., in any case of letters, unless the label is
-    a lower-case piece of a sentence ("the security deposit is $500.00"). The label comes from the
-    text layer, which whoever made the file wrote, so it cannot make a number minor that Layer 1
-    saw being hidden, and a number Layer 1 flagged that has no label at all counts too. The text
-    layer of a scanned page is hidden for a good reason, so that alone says nothing: forms print
-    many captions above their values, where no label is found.
+    Bank accounts and routing numbers always count. So does any number that the page speaks
+    against: nothing is printed in its place, or another number stands beside its label. Other
+    dates never do. Money counts when its label says total / due / balance / net pay etc., in any
+    case of letters, unless the label is a lower-case piece of a sentence ("the security deposit is
+    $500.00"). A label is what stands beside the number on the page, and also what an agent reads
+    right before it, because the two can differ.
+
+    The label comes from the text layer, which whoever made the file wrote, so it cannot make a
+    number minor that Layer 1 saw being hidden, and a number Layer 1 flagged that has no label at
+    all counts too. The text layer of a scanned page is hidden for a good reason, so that alone
+    says nothing: forms print many captions above their values, where no label is found.
     """
-    if f.kind in ("account", "routing"):
+    if f.kind in ("account", "routing") or f._never_minor:
         return True
     if f.kind == "date":
         return False
@@ -84,8 +93,11 @@ def is_critical(f: FieldResult) -> bool:
         return True
     if f.kind != "amount":
         return False
-    # An invisible character inside "total" must not stop the word from being found.
-    label = "".join(c for c in unicodedata.normalize("NFKC", f.label) if unicodedata.category(c) != "Cf")
+    said = _clean(f._said_before)
+    key = _KEY_WORDS.search(said.lower())
+    if key and (said[key.start()].isupper() or said.endswith(":")):  # and not a piece of a sentence
+        return True
+    label = _clean(f.label)
     if label[:1].islower():
         return not f._in_sentence and not _ENDS_MID_SENTENCE.search(label) and bool(_KEY_WORDS.search(label.lower()))
     return bool(_CRITICAL_LABEL.search(label))

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import Counter
 from typing import Optional
 
 import pymupdf
@@ -114,9 +113,7 @@ def analyze_page(page: "pymupdf.Page", doc: "pymupdf.Document", tokens: Optional
     def add(kind: str, bbox: Box, text: str, detail: str) -> None:
         findings.append(Finding(attack_type=kind, page=pno, bbox=tuple(float(v) for v in bbox), text=text, detail=detail))  # type: ignore[arg-type]
 
-    painted = _Painted()
     for span in page.get_texttrace():
-        painted.add(span)
         text = _span_text(span).strip()
         if not text:
             continue
@@ -172,44 +169,12 @@ def analyze_page(page: "pymupdf.Page", doc: "pymupdf.Document", tokens: Optional
                         break
 
     for tok in tokens or []:
-        if painted.lacks(tok):
-            add("clipped_text", tok.bbox, tok.raw_text or "", "Text is only used as a clipping path (render mode 7), so it is not painted.")
         if tok.overridden:
             add("actualtext_override", tok.bbox, tok.agent_text,
                 f"/ActualText makes the agent read '{tok.agent_text}' where the glyphs spell '{tok.raw_text}'.")
         if has_homoglyph(tok.agent_text) or has_homoglyph(tok.raw_text or ""):
             add("homoglyph", tok.bbox, tok.agent_text, "Look-alike or zero-width characters inside a number.")
     return findings
-
-
-class _Painted:
-    """Every character that MuPDF's trace of the page has, by its place.
-
-    The trace lists text that is filled, stroked or skipped (render mode 3). Text that only adds
-    to the clipping path (mode 7) is not in it at all, while every text reader returns it: such a
-    number was read by agents, printed nowhere, and flagged by nothing. On the 151 tuning
-    documents and 1,581 made honest ones every number and every word is in the trace."""
-
-    ROW = 8.0  # points; characters are looked up by horizontal bands this high
-
-    def __init__(self) -> None:
-        self._rows: dict[int, list[tuple[float, float, str]]] = {}
-
-    def add(self, span: dict) -> None:
-        for code, _gid, _origin, (x0, y0, x1, y1) in span.get("chars", ()):
-            y = (y0 + y1) / 2
-            self._rows.setdefault(int(y // self.ROW), []).append(((x0 + x1) / 2, y, chr(code)))
-
-    def lacks(self, tok: Token) -> bool:
-        """True if fewer than half of the word's letters and digits are drawn where it stands."""
-        wanted = [ch for ch in tok.raw_text or "" if ch.isalnum()]
-        if len(wanted) < 2:
-            return False  # one letter turned by an odd angle can miss its own box
-        x0, y0, x1, y1 = tok.bbox
-        here = [ch for row in range(int((y0 - 1) // self.ROW), int((y1 + 1) // self.ROW) + 1)
-                for x, y, ch in self._rows.get(row, ()) if x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1]
-        found = Counter(wanted) & Counter(here)
-        return 2 * sum(found.values()) < len(wanted)
 
 
 def font_is_type3(span: dict, type3: set[str]) -> bool:

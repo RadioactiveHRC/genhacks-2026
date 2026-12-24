@@ -23,7 +23,7 @@ from .crops import DPI, SMALL_DPI, dpi_for, disp, display_clip, is_vertical, on_
 from .fields import Candidate
 from .layer1_structural import techniques_for
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OcrBudget, OcrBudgetSpent, _prepare, _tesseract
-from .printed import drop_cut_lines, letters, likeness
+from .printed import FAINT, drop_cut_lines, letters, likeness
 from .render import free_pdf_cache
 from .schema import FieldResult, FieldStatus, Finding
 from .tokens import Box, Token
@@ -36,7 +36,6 @@ from .verdict import is_critical
 SAME_LABEL_WORD = 0.5
 SAME_LABEL = 0.6
 SURE = 60.0  # Tesseract's confidence in other words that it reads at the place of a scan's label
-FAINT = 40   # gray levels between paper and print; with less, nothing is printed there
 # The labels whose number an agent pays or decides by.
 _PAID_BY = re.compile(r"total|due|net|balance|owed|payable|amount|account|routing", re.I)
 COLUMN_GAP = 36.0  # points; fields.py ends a label at the same gap
@@ -135,8 +134,7 @@ def check_labels(doc: "pymupdf.Document", todo: list[LabelToRead], fields: list[
             try:
                 read[place] = _what_is_wrong(page, t, budget)
             except OcrBudgetSpent:
-                # Hundreds of rows of a long scanned statement ("Payment ...") may stay unread, as every
-                # label did before labels were checked. A total's label may not.
+                # A long scanned statement has hundreds of labels. The one of a total has to be read.
                 read[place] = None if t.scanned and not _PAID_BY.search(t.cand.label) else NOT_CHECKED
             except Exception:
                 read[place] = OCR_FAILED
@@ -162,8 +160,7 @@ def _what_is_wrong(page: "pymupdf.Page", t: LabelToRead, budget: OcrBudget) -> O
         if same_label(said, seen):
             return None
         if t.scanned and not blank and not _clearly_other_words(said, seen, sure):
-            # Half a line, a row of dots, gray print: OCR could not read the place. In a scan that is
-            # no sign of a trick, because every label of a scan is hidden text.
+            # Every label of an honest scan is hidden text, and some are half a line or gray print.
             return None
         readings.append((seen, sure))
     seen = max((r for r, _ in readings), key=lambda r: len(letters(r)) > 0)  # the first one with letters in it

@@ -8,17 +8,19 @@ from reportlab.pdfgen import canvas
 
 import pdfs
 from twoface import verify_pdf
+from twoface.fields import find_candidates
 from twoface.schema import FieldResult, FieldStatus, Verdict
+from twoface.tokens import Token
 from twoface.verdict import decide, is_critical
 
 H = 792
 
 
-def unconfirmed(label: str, kind: str = "amount", techniques=(), behind="", in_sentence=False) -> FieldResult:
+def unconfirmed(label: str, kind: str = "amount", techniques=(), behind="", in_sentence=False, before="") -> FieldResult:
     """`behind`: "page" for the text layer of a scanned page, "picture" for text on a smaller image."""
     field = FieldResult(id="f", page=0, bbox=(0, 0, 1, 1), kind=kind, label=label, name="f", agent_reads="$1.00",
                         human_sees=None, status=FieldStatus.REVIEW, techniques=list(techniques))
-    field._behind, field._in_sentence = behind, in_sentence
+    field._behind, field._in_sentence, field._said_before = behind, in_sentence, before
     return field
 
 
@@ -66,6 +68,25 @@ def test_a_sentence_from_fine_print_is_not_a_key_label(label):
 def test_a_lower_case_label_inside_a_sentence_is_not_a_key_label(label):
     assert not is_critical(unconfirmed(label, in_sentence=True))
     assert is_critical(unconfirmed(label, techniques=["covered_text"], in_sentence=True))
+
+
+@pytest.mark.parametrize("before, key", [
+    ("Total Due:", True), ("Street Studio Total Due", True), ("total due:", True), ("NET PAY", True), ("To\u200btal", True),
+    ("", False), ("Widget, blue", False), ("Ethernet cable:", False), ("the balance falls below", False),
+    ("if you pay more than", False)])
+def test_what_an_agent_reads_right_before_a_number_is_its_label_too(before, key):
+    """The page may show "Invoice value", or no label at all, next to the same number."""
+    assert is_critical(unconfirmed("", before=before)) is key
+    assert is_critical(unconfirmed("Invoice value", techniques=["invisible_text"], behind="page", before=before)) is key
+    assert not is_critical(unconfirmed("", "date", before=before))
+
+
+@pytest.mark.parametrize("words, before", [
+    (["Total", "Due:"], "Total Due:"), (["Total", "Due:", "$1.00"], ""), (["Studio", "", "Total", " ", "Due:"], "Studio Total Due:"),
+    (["a", "b", "c", "d", "e"], "b c d e"), ([], "")])
+def test_the_words_before_a_number_reach_back_to_the_last_one(words, before):
+    tokens = [Token(i, (10.0 * i, 700, 10.0 * i + 9, 710), w, w) for i, w in enumerate([*words, "$9,300.00"])]
+    assert find_candidates(tokens, (0, 0, 612, H))[-1].said_before == before
 
 
 @pytest.mark.parametrize("label", ["ethernet cable", "internet access", "network switch", "payroll services",

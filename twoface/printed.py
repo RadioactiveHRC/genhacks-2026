@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 RULE_MEAN = 80        # a pixel column/row this dark on average is a table rule, not a digit
 BORDER = 20           # blank pixels put around every picture that Tesseract gets
+FAINT = 40            # gray levels between paper and print; with less, nothing is printed there
 
 # A blank gap wider than this many digit heights separates two numbers. Inside one number the
 # widest gap we have seen is 0.72 (a letter-spaced invoice number), on 4,940 confirmed numbers
@@ -33,6 +34,12 @@ class Word(NamedTuple):
     text: str
     x0: int = -1
     x1: int = -1
+
+
+def is_blank(img: Image.Image) -> bool:
+    """True if nothing is printed in a crop, not even in pale gray. `img` has its BORDER."""
+    darkest, lightest = img.crop((BORDER, BORDER, img.width - BORDER, img.height - BORDER)).getextrema()
+    return lightest - darkest < FAINT
 
 
 def remove_rules(img: Image.Image) -> Image.Image:
