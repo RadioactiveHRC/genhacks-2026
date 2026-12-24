@@ -5,6 +5,7 @@ import pytest
 import place_pdfs as make
 from twoface import engine, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
+from twoface.beside_label import _in_column
 from twoface.fields import classify, find_candidates
 from twoface.layer2_numeric_ocr import NOT_CHECKED
 from twoface.schema import FieldStatus, Verdict
@@ -45,6 +46,28 @@ def test_a_table_whose_text_layer_lies_too_high_is_not_blocked():
     head = [(50, "Description"), (158, "Current"), (242, "YTD"), (311, "Prior")]
     table = [[(50, label)] + [right(192 + 70 * i, n) for i, n in enumerate(numbers)] for label, *numbers in rows]
     passes(make.scan([head] + table, up=4))
+
+
+def test_a_number_under_a_stamp_is_not_a_lie_because_of_the_first_column():
+    def draw(c):
+        make.text(c, "Net Pay:", 72, 592, "visible")
+        make.text(c, "$4,200.00", 200, 592, "visible")
+        make.text(c, "$9,300.00", 330, 592)
+        for x in range(328, 390, 3):  # what is printed in the second column cannot be read
+            c.line(x, 588, x + 6, 604)
+            c.line(x + 6, 588, x, 604)
+    report = verify_pdf(make.page(draw))
+    assert report.verdict == Verdict.REVIEW, report.summary
+    assert [f.status for f in report.fields if f.label.startswith("Net Pay")] == [FieldStatus.MATCH, FieldStatus.REVIEW]
+
+
+@pytest.mark.parametrize("words, value", [
+    ([(0, 240, 285, "9,300.00")], "9,300.00"), ([(0, 238, 262, "9,300."), (0, 264, 284, "00")], "9,300.00"),
+    ([(0, 180, 225, "9,300.00")], None), ([(0, 300, 345, "9,300.00")], None),
+    ([(0, 240, 262, "9,300."), (1, 264, 284, "00")], None)])
+def test_the_column_of_a_number_is_where_it_stands(words, value):
+    values = _in_column(layer2.OcrResult(places=words), (240, 100, 285, 112), "amount")
+    assert (value in values) if value else ("9,300.00" not in values)
 
 
 # --- masked numbers ---------------------------------------------------------------------
