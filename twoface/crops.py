@@ -11,6 +11,7 @@ from typing import Optional
 import pymupdf
 
 from .fields import Candidate, _same_line as same_line
+from .printed import letters
 from .tokens import RAW_FLAGS, Box, Token, area, intersect_area
 
 DPI = 400
@@ -152,4 +153,7 @@ def is_own_label(cand: Candidate, tokens: list[Token]) -> bool:
         return True
     before = tokens[: cand.token.index]
     at = max((i for i, t in enumerate(before) if t.bbox == cand.label_bbox), default=-1)
-    return at < 0 or not any(ch.isalpha() for t in before[at + 1:] for ch in t.agent_text)
+    between = [w for w in (letters(t.agent_text) for t in before[at + 1:]) if any(ch.isalpha() for ch in w)]
+    own = [w for w in map(letters, cand.label.split()) if w]
+    # A page that was cropped can repeat the line it still shows: "Total Due" twice, one number.
+    return at < 0 or not between or between[-len(own):] == own

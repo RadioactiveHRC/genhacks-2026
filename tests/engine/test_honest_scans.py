@@ -121,3 +121,11 @@ def test_labels_are_read_with_what_the_numbers_leave(monkeypatch):
 def test_a_number_inside_a_sentence_is_told_from_a_field(line, sentence):
     page = pymupdf.open(stream=printed(line, size=9))[0]
     assert [c.in_sentence for c in find_candidates(build_tokens(page), tuple(page.rect))] == [sentence]
+
+
+# --- a page that was cropped ---------------------------------------------------------------
+
+def test_a_cut_off_line_that_repeats_the_total_is_confirmed_by_it():
+    lines = ["Previous Balance:|$3,120.45", "Total Due:|$6,779.49"] + ["|"] * 24 + ["Total Due|$6,779.49"]
+    report = passes(printed(*lines, crop=80))
+    assert [f.agent_reads for f in report.fields].count("$6,779.49") == 2
