@@ -43,7 +43,12 @@ _AMOUNT_RE = re.compile(
 )
 _DATE_RE = re.compile(r"^(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})$")
 _ACCOUNT_RE = re.compile(r"^\d{6,17}$")
-_MASKED_RE = re.compile(r"^[*xX•]{2,}[\s-]?\d{2,6}$")
+# One or more mask groups ("**", "XXXX-XXXX-"), then the digits that are left to read.
+# Every group but the last must end in a separator: "(?:x{2,})+" would take forever on a long run of x.
+_MASKED_RE = re.compile(r"^(?:[*xX•]{2,}[\s-])*[*xX•]{2,}[\s-]?(\d{2,17})$")
+# A Social Security number with its first five digits masked: on most US pay stubs, W-2s and 1099s,
+# and nothing that money is sent to.
+_SSN_RE = re.compile(r"^[*xX•]{3}[\s-][*xX•]{2}[\s-]\d{2,4}$")
 _ROUTING_HINT = re.compile(r"routing|aba|rtn", re.I)
 _ACCOUNT_HINT = re.compile(r"account|acct|a/c|iban|deposit|beneficiary|payee|bank|routing|aba", re.I)
 _NUMBER_HINT = re.compile(r"invoice\s*(no|num|#)|order|po\b|p\.o|reference|ref\b|ticket|case", re.I)
@@ -60,7 +65,7 @@ def classify(text: str, label: str = "") -> Optional[str]:
     if _AMOUNT_RE.match(t):
         return "amount"
     if _MASKED_RE.match(t):
-        return "account"
+        return None if _SSN_RE.match(t) and not _ACCOUNT_HINT.search(label) else "account"
     if _ACCOUNT_RE.match(t):
         if len(t) == 9 and _ROUTING_HINT.search(label):
             return "routing"
@@ -73,13 +78,15 @@ def classify(text: str, label: str = "") -> Optional[str]:
     return None
 
 
-def is_masked(text: str) -> bool:
-    return bool(_MASKED_RE.match(clean_for_classification(text).rstrip(".,;")))
+def masked_digits(text: str) -> int:
+    """How many digits a masked number such as "****6097" still shows; 0 if it is not masked."""
+    m = _MASKED_RE.match(clean_for_classification(text).rstrip(".,;"))
+    return len(m.group(1)) if m else 0
 
 
 # --- normalisers (zero tolerance) ---------------------------------------------
 
-def normalize(kind: str, text: str, masked: bool = False) -> str:
+def normalize(kind: str, text: str, masked: int = 0) -> str:
     """Canonical form used to compare agent text with OCR text.
 
     Stray characters are KEPT (never dropped silently) so that a zero-width
@@ -89,12 +96,15 @@ def normalize(kind: str, text: str, masked: bool = False) -> str:
     if kind == "amount":
         return _normalize_amount(s)
     if kind == "date":
-        return re.sub(r"[/\-.]", "", s)
+        # One separator for all, and it stays: without it 12/1/2026 and 1/21/2026 are both "1212026".
+        return re.sub(r"[-.]", "/", s)
     # account / routing / number: strip only separators and mask characters
     s = re.sub(r"[-.*xX•]", "", s) if masked else re.sub(r"[-.]", "", s)
     if masked:
+        # OCR may read mask characters as digits, so only the end of its reading counts: as many
+        # digits as the text shows (never under 4). Fewer would confirm an altered number.
         digits = re.sub(r"\D", "", s)
-        return digits[-4:] if s == digits else s
+        return digits[-max(4, masked):] if s == digits else s
     return s
 
 
@@ -185,8 +195,10 @@ class Candidate:
     kind: str
     label: str
     name: str
-    masked: bool
+    masked: int  # masked_digits() of the agent's text; 0 for a number shown whole
     label_bbox: Optional[Box]  # last word of the label (for label-anchored recovery)
+    in_sentence: bool = False  # the label is a lower-case piece of the sentence that the number stands in
+    said_before: str = ""  # the words an agent reads right before the number, wherever they stand on the page
 
     @property
     def agent_norm(self) -> str:
@@ -275,12 +287,33 @@ def _find_label(token: Token, tokens: list[Token], visible: list[Token], page_re
     return "", None
 
 
+def _in_sentence(label: str, label_bbox: Optional[Box], token: Token, tokens: list[Token]) -> bool:
+    """"days. If you pay $70.25": lower case, and the number comes like the next word. After a
+    field's label there is a colon or a wide gap."""
+    if not label[:1].islower() or label_bbox is None:
+        return False
+    last = next((t for t in tokens if t.bbox == label_bbox), None)
+    gap, height = token.bbox[0] - label_bbox[2], token.bbox[3] - token.bbox[1]
+    return last is not None and not last.agent_text.endswith(":") and _same_line(label_bbox, token.bbox) and gap < 0.8 * height
+
+
+def _said_before(at: int, tokens: list[Token]) -> str:
+    """Up to four words before token number `at` in reading order, back to the last number."""
+    words: list[str] = []
+    for tok in reversed(tokens[max(0, at - 12):at]):
+        if any(ch.isdigit() for ch in tok.agent_text) or len(words) == 4:
+            break
+        if tok.agent_text.strip():
+            words.insert(0, tok.agent_text)
+    return " ".join(words)
+
+
 def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
     """Classify every token; keep only financial ones, with labels and names."""
     out: list[Candidate] = []
     counters: dict[str, int] = {}
     visible = [t for t in tokens if _plausibly_visible(t, page_rect)]
-    for tok in tokens:
+    for at, tok in enumerate(tokens):
         if classify(tok.agent_text, "account") is None and classify(tok.raw_text or "", "account") is None:
             continue  # no label makes this a number, so its label need not be searched for
         label, label_bbox = _find_label(tok, tokens, visible, page_rect)
@@ -292,7 +325,8 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
             continue
         counters[kind] = counters.get(kind, 0) + 1
         name = snake_case(label) or f"{kind}_{counters[kind]}"
-        out.append(Candidate(tok, kind, label, name, is_masked(tok.agent_text), label_bbox))
+        out.append(Candidate(tok, kind, label, name, masked_digits(tok.agent_text), label_bbox,
+                             _in_sentence(label, label_bbox, tok, tokens), _said_before(at, tokens)))
     return out
 
 

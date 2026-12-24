@@ -14,7 +14,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 SCHEMA_VERSION = "1.0"
 
@@ -87,6 +87,13 @@ class FieldResult(BaseModel):
     evidence: list[str] = Field(default_factory=list, description="Short human-readable reasons.")
     ocr_confidence: Optional[float] = Field(default=None, description="Tesseract confidence, 0-100.")
     decided_by: Literal["layer1", "layer2", "layer3", "fallback"] = "layer2"
+    # For verdict.is_critical only, and never part of the JSON: what lies behind the text ("page" is a
+    # scan of the whole page, "picture" a smaller image), whether the label is running text, the
+    # words an agent reads before the number, and whether the page itself speaks against it.
+    _behind: Literal["", "picture", "page"] = PrivateAttr(default="")
+    _in_sentence: bool = PrivateAttr(default=False)
+    _said_before: str = PrivateAttr(default="")
+    _never_minor: bool = PrivateAttr(default=False)
 
 
 class PageInfo(BaseModel):

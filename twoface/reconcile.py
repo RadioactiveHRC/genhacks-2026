@@ -13,7 +13,7 @@ from .layer1_structural import techniques_for
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OCR_OFF, OcrResult
 from .schema import FieldResult, FieldStatus, Finding
 
-MIN_CONF_TECHNIQUE = 60.0   # a trick is present: moderate OCR confidence is enough
+MIN_CONF_TECHNIQUE = 60.0   # a trick is present, or a vision model agrees: moderate OCR confidence is enough
 MIN_CONF_FALLBACK = 85.0    # no trick found: demand a confident read
 NO_HELP = "The vision model did not settle this, so the verdict is the one without it."
 
@@ -64,7 +64,9 @@ def reconcile_field(
     ocr: Optional[OcrResult],
     vision: Optional[VisionFn] = None,
     over_image: bool = False,
+    on_scan: bool = False,
 ) -> FieldResult:
+    """`over_image`: the number lies on a picture. `on_scan`: on a picture of the whole page."""
     hits = techniques_for(findings, c.token.bbox)
     techniques: list[str] = []
     for h in hits:
@@ -76,8 +78,15 @@ def reconcile_field(
     primary = techniques[0] if techniques else None
 
     def result(status, human, attack, by, conf=None, extra=()):
-        return FieldResult(**base, human_sees=human, status=status, attack_type=attack,
-                           evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
+        f = FieldResult(**base, human_sees=human, status=status, attack_type=attack,
+                        evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
+        f._behind = "page" if on_scan else "picture" if over_image else ""
+        f._in_sentence, f._said_before = c.in_sentence, c.said_before
+        # The page speaks against the number: nothing is printed in its place, or Layer 1 flagged
+        # it and its label has another number, read as surely as a mismatch asks for.
+        f._never_minor = status == FieldStatus.REVIEW and ocr is not None and (
+            ocr.blank or (primary is not None and ocr.beside >= MIN_CONF_TECHNIQUE))
+        return f
 
     # Layer 2 switched off: any technique means we cannot vouch for the number. Nobody looked
     # at the page, so no field has a human_sees, and every field says why.
@@ -143,6 +152,11 @@ def reconcile_field(
             return result(FieldStatus.MATCH, c.token.agent_text, None, "layer3", conf,
                           ["Vision model agrees with the text layer; OCR was likely wrong."])
         if v_norm == ocr_norm:
+            # Two readers of the same crop. If OCR was guessing, a blurry crop can mislead both,
+            # so this is no more certain than OCR's reading: same floor as with a trick found.
+            if ocr.conf < MIN_CONF_TECHNIQUE:
+                return result(FieldStatus.REVIEW, human, None, "layer3", conf,
+                              [seen, "A vision model reads the same value as OCR, but OCR confidence is low."])
             return result(FieldStatus.MISMATCH, human, "encoding_mismatch", "layer3", conf,
                           [seen, "A vision model reads the same value as OCR."])
         # Unreachable, a refusal, or a third value: none of these says the pixels are fine, so

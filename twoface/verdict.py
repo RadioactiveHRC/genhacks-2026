@@ -21,8 +21,10 @@ Policy:
   could not confirm is listed in the report but does not change the verdict:
   one unreadable line item is normal in real documents. The summary counts
   such fields, and says so when Layer 1 flagged one of them. Which fields are
-  minor is read from their labels (is_critical). That is a judgement about
-  typical documents, not a promise about which numbers an agent uses.
+  minor is read from their labels and from what Layer 1 saw (is_critical): a
+  number that was deliberately hidden is not minor whatever its label says.
+  That is a judgement about typical documents, not a promise about which
+  numbers an agent uses.
 
 safe_values holds a field only when OCR read its value on the page with the
 confidence its status needs: MATCH (text and pixels agree) and MISMATCH
@@ -38,8 +40,10 @@ act on. With OCR switched off nothing is compared, so nothing is confirmed.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Sequence
 
+from .layer1_structural import HIDING
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED
 from .schema import FieldResult, FieldStatus, Finding, Verdict
 
@@ -47,23 +51,56 @@ _CRITICAL_LABEL = re.compile(
     r"total|due|balance|net|gross|pay|amount|payment|remit|deposit|account|acct|routing|aba|iban|owed|sum",
     re.I,
 )
+# The same words as whole words, for a label in lower case: "net" is not in "ethernet cable", and
+# "payments" is a list and not one amount. Two together are fine ("totaldue", "netpay").
+_KEY_WORD = r"(?:sub)?total|due|balance|net|gross|pay(?:able|ment)?|amount|remit(?:tance)?|deposit|account|acct|routing|aba|iban|owed|sum"
+_KEY_WORDS = re.compile(rf"(?<![a-z])(?:{_KEY_WORD})+(?![a-z])", re.I)
+# What Layer 1 finds when text was kept off the page on purpose. Not invisible_text: every word of
+# a searchable scan's OCR layer has it, and an honest scan has line items that OCR cannot read.
+_HIDING = HIDING - {"invisible_text"}
+# Words no field label ends on. A lower-case label that stops on one was cut out of a sentence
+# ("if the balance falls below", "is the greater of").
+_ENDS_MID_SENTENCE = re.compile(r"(?<![a-z])(?:a|an|and|above|below|of|or|over|than|the|under)\W*$")
+
+
+def _clean(label: str) -> str:
+    """An invisible character inside "total" must not stop the word from being found."""
+    return "".join(c for c in unicodedata.normalize("NFKC", label) if unicodedata.category(c) != "Cf")
 
 
 def is_critical(f: FieldResult) -> bool:
-    """Fields an AI agent typically acts on (pays, approves, transfers to).
+    """Fields an AI agent typically acts on (pays, approves, transfers to). Asked only about
+    fields the page did not confirm.
 
-    Bank accounts and routing numbers always count. Money counts when its printed
-    label says total / due / balance / net pay etc. Dates never do, and neither
-    does a sentence fragment from fine print ("if the balance falls below"),
-    which starts with a lower-case word, unlike a real field label.
+    Bank accounts and routing numbers always count. So does any number that the page speaks
+    against: nothing is printed in its place, or Layer 1 flagged it and its label has another
+    number. Other dates never do. Money counts when its label says total / due / balance / net pay
+    etc., in any case of letters, unless the label is a lower-case piece of a sentence ("the
+    security deposit is $500.00"). A label is what stands beside the number on the page, and also
+    what an agent reads right before it, because the two can differ.
+
+    The label comes from the text layer, which whoever made the file wrote, so it cannot make a
+    number minor that Layer 1 saw being hidden, and a number Layer 1 flagged that has no label at
+    all counts too. The text layer of a scanned page is hidden for a good reason, so that alone
+    says nothing: forms print many captions above their values, where no label is found.
     """
-    if f.kind in ("account", "routing"):
+    if f.kind in ("account", "routing") or f._never_minor:
         return True
-    if f.kind != "amount" or not f.label:
+    if f.kind == "date":
         return False
-    if f.label[0].islower():
+    flagged = set(f.techniques) - ({"invisible_text"} if f._behind == "page" else set())
+    if flagged & _HIDING or (flagged and not f.label) or ("invisible_text" in flagged and not f._behind):
+        return True
+    if f.kind != "amount":
         return False
-    return bool(_CRITICAL_LABEL.search(f.label))
+    said = _clean(f._said_before)
+    key = _KEY_WORDS.search(said)
+    if key and (said[key.start()].isupper() or said.endswith(":")):  # and not a piece of a sentence
+        return True
+    label = _clean(f.label)
+    if label[:1].islower():
+        return not f._in_sentence and not _ENDS_MID_SENTENCE.search(label) and bool(_KEY_WORDS.search(label))
+    return bool(_CRITICAL_LABEL.search(label))
 
 
 def not_compared(f: FieldResult) -> bool:
