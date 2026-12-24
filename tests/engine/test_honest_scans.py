@@ -6,6 +6,7 @@ import place_pdfs as make
 from twoface import engine, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
 from twoface.fields import classify, find_candidates
+from twoface.layer2_numeric_ocr import NOT_CHECKED
 from twoface.schema import FieldStatus, Verdict
 from twoface.tokens import build_tokens
 
@@ -43,7 +44,7 @@ def test_a_table_whose_text_layer_lies_too_high_is_not_blocked():
             ("Gross Pay", "23,386.25", "47,304.54", "23,465.45")]
     head = [(50, "Description"), (158, "Current"), (242, "YTD"), (311, "Prior")]
     table = [[(50, label)] + [right(192 + 70 * i, n) for i, n in enumerate(numbers)] for label, *numbers in rows]
-    assert verify_pdf(make.scan([head] + table, up=4)).verdict != Verdict.BLOCK
+    passes(make.scan([head] + table, up=4))
 
 
 # --- masked numbers ---------------------------------------------------------------------
@@ -79,6 +80,37 @@ def test_an_unread_number_without_a_label_holds_back_no_scan(monkeypatch, scanne
     assert number.label == "" and number.status == FieldStatus.REVIEW and "invisible_text" in number.techniques
     assert ("4,200.00" in report.summary) is not scanned
     assert "_behind" not in report.model_dump_json()
+
+
+# --- labels that are hard to read ---------------------------------------------------------
+
+@pytest.mark.parametrize("line, more", [
+    ([(60, "Net Amount Due" + "." * 40), (300, "$4,200.00")], {}),
+    ([(60, "Total Due"), (300, "$4,200.00")], dict(gray=0.75, dpi=100)),
+    ([(60, "Total Due"), (300, "$4,200.00")], dict(up=6))], ids=["dots", "pale", "too high"])
+def test_a_label_of_a_scan_that_ocr_cannot_read_is_no_sign_of_a_trick(line, more):
+    passes(make.scan([[(60, "Statement")], line], **more))
+
+
+@pytest.mark.parametrize("over", [("Credit", "limit:"), ("Last", "year:"), ("Already", "paid:")])
+def test_other_words_that_are_read_clearly_still_are(over):
+    pdf = make.scan([[(60, " ".join(over)), (300, "$4,200.00")]], instead=dict(zip(over, ("Total", "Due:"))))
+    report = verify_pdf(pdf)
+    assert report.verdict == Verdict.REVIEW and not report.safe_values
+    assert "its label is not" in report.fields[0].evidence[-1]
+
+
+def test_labels_are_read_with_what_the_numbers_leave(monkeypatch):
+    """A long scanned statement has hundreds of rows such as "Payment ...". Reading their labels too
+    left nothing for the numbers of its last pages."""
+    rows = [[(60, "Rent Payment"), (300, f"${n},200.00")] for n in range(2, 6)]
+    monkeypatch.setattr(layer2, "MAX_OCR_RUNS", 4)
+    report = passes(make.scan(rows))
+    assert [f.status for f in report.fields] == [FieldStatus.MATCH] * 4
+    # The label that an agent pays by may not go unread, wherever it stands.
+    report = verify_pdf(make.scan(rows[:3] + [[(60, "Total Due"), (300, "$9,200.00")]]))
+    assert report.verdict == Verdict.REVIEW
+    assert [NOT_CHECKED in f.evidence for f in report.fields] == [False, False, False, True]
 
 
 # --- numbers in running text --------------------------------------------------------------

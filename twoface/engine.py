@@ -27,7 +27,7 @@ from . import layer3_vision
 from .crops import is_own_label, on_scan, page_scan
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
-from .label_check import check_label
+from .label_check import LabelToRead, check_labels, suspect_label
 from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
                                   reread, require_tesseract, unclear)
@@ -210,6 +210,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         findings: list[Finding] = []
         override_numbers: list[str] = []  # only in /ActualText, and not seen on the page
         borrowed: list[str] = []  # off the page, and only another label's printed number is like it
+        labels: list[LabelToRead] = []  # labels to compare with the page, once every number is read
         ocr_errors = 0  # fields where Tesseract was missing or crashed
         for page in doc:  # lazily loads one page at a time
             r = page.rect
@@ -229,7 +230,6 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
 
             page_fields: list[FieldResult] = []
             scan = page_scan(page, visible)
-            labels_read: dict[tuple[Box, ...], str] = {}  # what OCR read where a label is, by its words' places
             for i, cand in enumerate(cands):
                 ocr = None
                 if run_ocr:
@@ -249,10 +249,9 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                 box = cand.token.bbox
                 result = reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
                                          ocr, vision, over_image=_over_image(box, images), on_scan=on_scan(box, scan))
-                if run_ocr:
-                    t = time.perf_counter()
-                    result = check_label(page, cand, result, tokens, page_findings, budget, labels_read)
-                    timings["layer2"] += (time.perf_counter() - t) * 1000
+                label = suspect_label(len(fields) + i, cand, result, tokens, page_findings, scan) if run_ocr else None
+                if label:
+                    labels.append(label)
                 page_fields.append(result)
             t = time.perf_counter()
             override_numbers += check_overrides(page, page_fields, run_ocr)
@@ -266,6 +265,10 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             fields.extend(page_fields)
             findings.extend(page_findings)
             free_pdf_cache()  # so a document never holds the decoded pictures of more than one page
+
+        t = time.perf_counter()
+        check_labels(doc, labels, fields, budget)
+        timings["layer2"] += (time.perf_counter() - t) * 1000
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n

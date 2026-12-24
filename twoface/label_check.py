@@ -12,13 +12,19 @@ see SAME_LABEL_WORD.
 
 from __future__ import annotations
 
-import pymupdf
+import re
+from dataclasses import dataclass
+from typing import Optional
 
-from .crops import DPI, SMALL_DPI, dpi_for, disp, display_clip, is_vertical, pad, same_line
+import pymupdf
+from PIL import ImageOps
+
+from .crops import DPI, SMALL_DPI, dpi_for, disp, display_clip, is_vertical, on_scan, pad, same_line
 from .fields import Candidate
 from .layer1_structural import techniques_for
 from .layer2_numeric_ocr import NOT_CHECKED, OCR_FAILED, OcrBudget, OcrBudgetSpent, _prepare, _tesseract
 from .printed import drop_cut_lines, letters, likeness
+from .render import free_pdf_cache
 from .schema import FieldResult, FieldStatus, Finding
 from .tokens import Box, Token
 from .verdict import is_critical
@@ -29,6 +35,10 @@ from .verdict import is_critical
 # put into the text layer). Two different three-letter words score at most 0.33.
 SAME_LABEL_WORD = 0.5
 SAME_LABEL = 0.6
+SURE = 60.0  # Tesseract's confidence in other words that it reads at the place of a scan's label
+FAINT = 40   # gray levels between paper and print; with less, nothing is printed there
+# The labels whose number an agent pays or decides by.
+_PAID_BY = re.compile(r"total|due|net|balance|owed|payable|amount|account|routing", re.I)
 COLUMN_GAP = 36.0  # points; fields.py ends a label at the same gap
 
 
@@ -77,38 +87,92 @@ def same_label(said: list[str], seen: str) -> bool:
     return lowest >= SAME_LABEL_WORD and all_of_it >= SAME_LABEL
 
 
-def check_label(page: "pymupdf.Page", cand: Candidate, result: FieldResult, tokens: list[Token],
-                findings: list[Finding], budget: OcrBudget, read: dict[tuple[Box, ...], str]) -> FieldResult:
-    """`result`, or a REVIEW in its place if the number is right and its label is not.
-    `read` keeps what OCR saw at each label of this page: a label can have several numbers."""
+@dataclass
+class LabelToRead:
+    """A confirmed key number whose label needs a look."""
+
+    at: int  # the field's index in the report
+    page: int
+    cand: Candidate
+    words: list[Token]
+    tricks: list[str]
+    beside: Optional[Box]  # the next word of the text layer on that line, if it comes before the number
+    scanned: bool  # nothing is wrong but that the label is in the text layer of a scanned page
+
+
+def suspect_label(at: int, cand: Candidate, result: FieldResult, tokens: list[Token], findings: list[Finding],
+                  scan: list[Box]) -> Optional[LabelToRead]:
     if result.status != FieldStatus.MATCH or cand.label_bbox is None or not is_critical(result):
-        return result
+        return None
     words = _label_words(cand, tokens)
     tricks = [h.attack_type for w in words for h in techniques_for(findings, w.bbox)]
     if any(map(_changed, words)):
         tricks.append("actualtext_override")
     if not tricks:
-        return result
+        return None
+    scanned = set(tricks) == {"invisible_text"} and all(on_scan(w.bbox, scan) for w in words)
+    # On a crooked scan "Total Deductions" can be two lines of text, and the label is only "Total".
+    end = words[-1].bbox
+    beside = min((t.bbox for t in tokens if letters(t.agent_text) and end[2] - 1 <= t.bbox[0] < cand.token.bbox[0]
+                  and min(t.bbox[3], end[3]) > max(t.bbox[1], end[1])), default=None)
+    return LabelToRead(at, result.page, cand, words, tricks, beside, scanned)
 
-    def review(why: str) -> FieldResult:
-        return result.model_copy(update={
-            "status": FieldStatus.REVIEW, "human_sees": None, "attack_type": tricks[0], "decided_by": "layer2",
-            "ocr_confidence": None, "techniques": list(dict.fromkeys(result.techniques + tricks)),
-            "evidence": result.evidence + [why]})
 
-    place = tuple(w.bbox for w in words)
-    if place not in read:
-        try:
-            read[place] = _read_label(page, cand, words, budget)
-        except OcrBudgetSpent:
-            return review(NOT_CHECKED)
-        except Exception:
-            return review(OCR_FAILED)
-    seen = read[place]
-    if same_label([w.agent_text for w in words], seen):
-        return result
+def check_labels(doc: "pymupdf.Document", todo: list[LabelToRead], fields: list[FieldResult], budget: OcrBudget) -> None:
+    """Read those labels, and put a REVIEW in `fields` where the number is right and its label is not.
+
+    Runs after every number of the document has been read, with the OCR that is left: a label
+    must not cost a number its check. The labels that agents pay by come first."""
+    todo = sorted(todo, key=lambda t: (not _PAID_BY.search(t.cand.label), t.page))
+    read: dict[tuple, Optional[str]] = {}  # one label can have several numbers
+    last = None
+    for t in todo:
+        if t.page != last:
+            free_pdf_cache()  # never the decoded pictures of more than one page
+            page, last = doc[t.page], t.page
+        place = (t.page, t.scanned, *(w.bbox for w in t.words))
+        if place not in read:
+            try:
+                read[place] = _what_is_wrong(page, t, budget)
+            except OcrBudgetSpent:
+                # Hundreds of rows of a long scanned statement ("Payment ...") may stay unread, as every
+                # label did before labels were checked. A total's label may not.
+                read[place] = None if t.scanned and not _PAID_BY.search(t.cand.label) else NOT_CHECKED
+            except Exception:
+                read[place] = OCR_FAILED
+        why = read[place]
+        if why:
+            f = fields[t.at]
+            fields[t.at] = f.model_copy(update={
+                "status": FieldStatus.REVIEW, "human_sees": None, "attack_type": t.tricks[0], "decided_by": "layer2",
+                "ocr_confidence": None, "techniques": list(dict.fromkeys(f.techniques + t.tricks)),
+                "evidence": f.evidence + [why]})
+
+
+def _what_is_wrong(page: "pymupdf.Page", t: LabelToRead, budget: OcrBudget) -> Optional[str]:
+    """What the page shows instead of the label, or None if it is the label or cannot be told."""
+    said = [w.agent_text for w in t.words]
+    readings: list[tuple[str, float]] = []
+    # If the first look does not show the label, look twice more, sharper and in pure black and
+    # white, as for a number that does not agree at first (layer2.reread).
+    for dpi, binarize in ((dpi_for(t.cand), False), (SMALL_DPI, False), (DPI, True)):
+        parts = [_read_words(page, t, group, budget, dpi, binarize) for group in _columns(t.words)]
+        seen, sure = " ".join(text for text, _, _ in parts), min(conf for _, conf, _ in parts)
+        blank = all(empty for _, _, empty in parts)
+        if same_label(said, seen):
+            return None
+        if t.scanned and not blank and not _clearly_other_words(said, seen, sure):
+            # Half a line, a row of dots, gray print: OCR could not read the place. In a scan that is
+            # no sign of a trick, because every label of a scan is hidden text.
+            return None
+        readings.append((seen, sure))
+    seen = max((r for r, _ in readings), key=lambda r: len(letters(r)) > 0)  # the first one with letters in it
     shown = f"the page shows '{seen}' there" if letters(seen) else "no such words can be read there"
-    return review(f"The number is on the page, but its label is not: the text layer says '{cand.label}', and {shown}.")
+    return f"The number is on the page, but its label is not: the text layer says '{t.cand.label}', and {shown}."
+
+
+def _clearly_other_words(said: list[str], seen: str, sure: float) -> bool:
+    return sure >= SURE and len(letters(seen)) >= max(4, 0.5 * len(letters("".join(said))))
 
 
 def _columns(words: list[Token]) -> list[list[Token]]:
@@ -122,21 +186,10 @@ def _columns(words: list[Token]) -> list[list[Token]]:
     return groups
 
 
-def _read_label(page: "pymupdf.Page", cand: Candidate, words: list[Token], budget: OcrBudget) -> str:
-    """What is printed at the label's place. If that is not the label, look twice more, sharper
-    and in pure black and white, as for a number that does not agree at first (layer2.reread)."""
-    said = [w.agent_text for w in words]
-    readings = []
-    for dpi, binarize in ((dpi_for(cand), False), (SMALL_DPI, False), (DPI, True)):
-        seen = " ".join(_read_words(page, cand, group, budget, dpi, binarize) for group in _columns(words))
-        if same_label(said, seen):
-            return seen
-        readings.append(seen)
-    return max(readings, key=lambda r: len(letters(r)) > 0)  # the first one with letters in it
-
-
-def _read_words(page: "pymupdf.Page", cand: Candidate, words: list[Token], budget: OcrBudget,
-                dpi: int, binarize: bool) -> str:
+def _read_words(page: "pymupdf.Page", t: LabelToRead, words: list[Token], budget: OcrBudget,
+                dpi: int, binarize: bool) -> tuple[str, float, bool]:
+    """The words there, Tesseract's confidence, and whether the place is blank."""
+    cand = t.cand
     boxes = [disp(page, w.bbox) for w in words]
     box = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
     x0, y0, x1, y1 = pad(box)
@@ -145,14 +198,19 @@ def _read_words(page: "pymupdf.Page", cand: Candidate, words: list[Token], budge
     value = disp(page, cand.token.bbox)
     if not is_vertical(box, cand.label):
         beside = value[0] - 1 if value[0] > box[2] else x1 + 2 * (y1 - y0)
+        if t.beside and words[-1] is t.words[-1]:
+            beside = min(beside, disp(page, t.beside)[0] - 1)
         x1 = max(box[2], min(x1 + 2 * (y1 - y0), beside))
     clip = display_clip(page, (x0, y0, x1, y1))
     if clip is None:
-        return ""
+        return "", 0.0, True
     turned = is_vertical(box, cand.label)
-    seen = []
+    seen, blank = [], True
     for rotate in ((90, 270) if turned else (0,)):
         img, ink = _prepare(page, clip, dpi, binarize, rotate)
-        text = " ".join(w.text for w in _tesseract(drop_cut_lines(img), "text", fallbacks=ink, budget=budget)[2])
-        seen.append(text)
-    return max(seen, key=lambda s: likeness(letters(cand.label), letters(s)))
+        darkest, lightest = img.getextrema()
+        if lightest - darkest >= FAINT:  # labels are often printed in light gray, which counts as no ink
+            img, ink, blank = ImageOps.autocontrast(img), True, False
+        _, sure, found = _tesseract(drop_cut_lines(img), "text", fallbacks=ink, budget=budget)
+        seen.append((" ".join(w.text for w in found), sure))
+    return (*max(seen, key=lambda s: likeness(letters(cand.label), letters(s[0]))), blank)
