@@ -183,17 +183,26 @@ def _columns(words: list[Token]) -> list[list[Token]]:
     return groups
 
 
+def _around(page: "pymupdf.Page", words: list[Token]) -> Box:
+    boxes = [disp(page, w.bbox) for w in words]
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
 def _read_words(page: "pymupdf.Page", t: LabelToRead, words: list[Token], budget: OcrBudget,
                 dpi: int, binarize: bool) -> tuple[str, float, bool]:
     """The words there, Tesseract's confidence, and whether the place is blank."""
     cand = t.cand
-    boxes = [disp(page, w.bbox) for w in words]
-    box = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-    x0, y0, x1, y1 = pad(box)
-    # The text box of a scan is often narrower than the print, which cut the last letters off.
-    # Look further right, but not into the number.
+    box = _around(page, words)
     value = disp(page, cand.token.bbox)
-    if not is_vertical(box, cand.label):
+    # A single "5" is wider than high when it runs up the page, so ask the whole label, or the number after it.
+    turned = is_vertical(_around(page, t.words), cand.label) or (
+        same_line(cand.label_bbox, cand.token.bbox) and is_vertical(value, cand.token.agent_text))
+    if turned:  # padding goes by the height of the letters, which is the box's width here
+        y0, x0, y1, x1 = pad((box[1], box[0], box[3], box[2]))
+    else:
+        x0, y0, x1, y1 = pad(box)
+        # The text box of a scan is often narrower than the print, which cut the last letters off.
+        # Look further right, but not into the number.
         beside = value[0] - 1 if value[0] > box[2] else x1 + 2 * (y1 - y0)
         if t.beside and words[-1] is t.words[-1]:
             beside = min(beside, disp(page, t.beside)[0] - 1)
@@ -201,7 +210,6 @@ def _read_words(page: "pymupdf.Page", t: LabelToRead, words: list[Token], budget
     clip = display_clip(page, (x0, y0, x1, y1))
     if clip is None:
         return "", 0.0, True
-    turned = is_vertical(box, cand.label)
     seen, blank = [], True
     for rotate in ((90, 270) if turned else (0,)):
         img, ink = _prepare(page, clip, dpi, binarize, rotate)

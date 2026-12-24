@@ -1,4 +1,5 @@
 """Is the engine looking at the right number, and the right label, on the page?"""
+import pymupdf
 import pytest
 from PIL import Image, ImageDraw
 
@@ -157,6 +158,22 @@ def test_a_hidden_label_over_the_same_printed_words_is_fine(page, label):
     page = {**page, "x": max(page.get("x", 300), 260 if label.startswith("Average") else 0)}
     report = verify_pdf(make.hidden_label(printed=label, said=label, **page))
     assert report.verdict == Verdict.PASS, report.summary
+
+
+@pytest.mark.parametrize("turn", [90, 270])
+@pytest.mark.parametrize("label, printed, verdict", [
+    ("Average Daily Balance:", "Average Daily Balance:", Verdict.PASS), ("Total Due:", "Total Due:", Verdict.PASS),
+    ("Total Due:", "Credit limit:", Verdict.REVIEW)])
+def test_labels_are_read_on_a_page_that_lies_on_its_side(turn, label, printed, verdict):
+    """The crop around such a label grew with the label's length and not with the height of its
+    letters. It took in the lines beside it, and then the right label was called wrong as well."""
+    doc = pymupdf.open(stream=make.hidden_label(printed=printed, said=label, x=260))
+    box = doc[0].search_for(label)[0]
+    for step in (-14, 14, 28):
+        doc[0].insert_text((box.x0, box.y1 + step - 3), "Thank you for paying on time", fontsize=11)
+    doc[0].set_rotation(turn)
+    report = verify_pdf(doc.tobytes())
+    assert report.verdict == verdict, report.summary
 
 
 @pytest.mark.parametrize("said, seen, same", [
