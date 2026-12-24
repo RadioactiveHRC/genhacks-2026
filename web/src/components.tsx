@@ -42,7 +42,7 @@ export function VerdictBanner({ report, mock, stored }: { report: Report; mock?:
       <p className="summary">{report.summary}</p>
       <div className="risk"><div className="risk-track" aria-hidden="true"><i className={cls} style={{ "--risk": report.risk / 100 } as CSSProperties} /></div><p className="caption">risk {report.risk}/100</p></div>
       {mock && <p className="caption">Sample data: the detection engine is not connected yet.</p>}
-      {stored && <p className="caption">Stored result: our engine checked this sample when the site was built. A PDF you upload is checked live, which can take over a minute on a small server.</p>}
+      {stored && <p className="caption">Stored result: our engine checked this sample when the site was built. A PDF you upload is checked live, which takes longer on a small server.</p>}
     </section>
   );
 }

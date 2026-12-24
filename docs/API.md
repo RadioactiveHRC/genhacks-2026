@@ -70,6 +70,8 @@ Send the same upload again after a few seconds. No other route is counted or tur
 
 The other 422 messages are the same with the sandbox on or off. An upload that was answered (**200**) after a check in the sandbox also has a response header, `X-TwoFace-Sandbox: peak=159MiB; seconds=1.3`: what it cost on this machine. A value of one of the three settings that the server does not understand, a checker process that cannot run, or a memory limit that is not at least 64 MB above what the child needs to import the checker, stops the start.
 
+Inside the sandbox Tesseract is loaded once per upload, as a library (`twoface/ocr_library.py`), and not started once per number. The readings are the same, and most of the time an upload took was Tesseract starting. Where the library cannot be loaded, the program is started as before, and everything outside the sandbox (the command line, the benchmark, the MCP server) always uses the program.
+
 What it does not do: it limits memory, time and answer size for one upload. It is not a defence against a bug in MuPDF that lets a file run code, because the child runs as the same user with the same environment. A slow file can still keep the one upload lane busy for up to the time limit. The scenario routes are not sandboxed: their PDFs are ours.
 
 **Too large (413).** A form is a little bigger than the file inside it, so the limit on the whole request is 5 MB plus 256 KB. An upload that declares more than that is refused the same way, before its file is read. Whatever an upload declares, the server counts what arrives and cuts the body off as soon as it passes that size. A file that is only just over 5 MB fits inside the request limit: it is received and then refused. All three get the same **413** and body.
