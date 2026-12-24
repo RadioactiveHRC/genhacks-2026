@@ -57,7 +57,8 @@ ENV MALLOC_MMAP_THRESHOLD_=1048576
 # inside twoface.api, and a patch cannot reach a child process.
 ENV TWOFACE_SANDBOX=1
 # 90 seconds for one upload, not the default 60. On Deployxa's free plan (half a CPU) our poisoned
-# sample invoice needs about a minute. The proxy in front of the site gave up after about 125 s
+# sample invoice took about a minute while Tesseract was started once per number (now it is loaded
+# once per upload, twoface/ocr_library.py), and other files need more. The proxy in front of the site gave up after about 125 s
 # (measured on Dec 23), and that includes the upload itself and the wait in the queue.
 ENV TWOFACE_SANDBOX_SECONDS=90
 # Check the three demo documents now, with the engine this image ships, and let the demo routes
