@@ -3,9 +3,10 @@ import pymupdf
 import pytest
 
 import place_pdfs as make
-from twoface import verify_pdf
+from twoface import engine, verify_pdf
+from twoface import layer2_numeric_ocr as layer2
 from twoface.fields import classify
-from twoface.schema import Verdict
+from twoface.schema import FieldStatus, Verdict
 
 
 def passes(pdf: bytes):
@@ -59,3 +60,21 @@ def test_the_digits_after_a_mask_are_read_by_themselves(mask, font, size):
     """Tesseract makes letters and digits of the asterisks, and with them gets the real digits wrong."""
     report = passes(printed(f"Account Number:|{mask}", "Ending Balance|$4,200.00", "Date|11/02/2026", font=font, size=size))
     assert [f.agent_reads for f in report.fields if f.kind == "account"] == [mask]
+
+
+# --- a scan's text layer is hidden for a good reason -------------------------------------
+
+@pytest.mark.parametrize("scanned", [True, False])
+def test_an_unread_number_without_a_label_holds_back_no_scan(monkeypatch, scanned):
+    """Forms print captions above their boxes, so many of their numbers have no label."""
+    monkeypatch.setattr(engine, "read_candidate", lambda *a, **k: layer2.unclear())
+    monkeypatch.setattr(engine, "reread", lambda *a, **k: layer2.unclear())
+    if scanned:
+        pdf = make.scan([[(300, "4,200.00")]])
+    else:
+        pdf = make.page(lambda c: (make.picture(c, "4,200.00", 300, 692), make.text(c, "4,200.00", 300, 692)))
+    report = verify_pdf(pdf)
+    number = next(f for f in report.fields if f.agent_reads == "4,200.00")
+    assert number.label == "" and number.status == FieldStatus.REVIEW and "invisible_text" in number.techniques
+    assert ("4,200.00" in report.summary) is not scanned
+    assert "_behind" not in report.model_dump_json()

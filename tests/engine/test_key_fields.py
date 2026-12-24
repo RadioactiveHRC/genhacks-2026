@@ -14,9 +14,12 @@ from twoface.verdict import decide, is_critical
 H = 792
 
 
-def unconfirmed(label: str, kind: str = "amount", techniques=()) -> FieldResult:
-    return FieldResult(id="f", page=0, bbox=(0, 0, 1, 1), kind=kind, label=label, name="f", agent_reads="$1.00",
-                       human_sees=None, status=FieldStatus.REVIEW, techniques=list(techniques))
+def unconfirmed(label: str, kind: str = "amount", techniques=(), behind="") -> FieldResult:
+    """`behind`: "page" for the text layer of a scanned page, "picture" for text on a smaller image."""
+    field = FieldResult(id="f", page=0, bbox=(0, 0, 1, 1), kind=kind, label=label, name="f", agent_reads="$1.00",
+                        human_sees=None, status=FieldStatus.REVIEW, techniques=list(techniques))
+    field._behind = behind
+    return field
 
 
 HIDING = ["transparent_text", "low_contrast_text", "tiny_text", "offpage_text", "clipped_text", "hidden_layer",
@@ -34,6 +37,14 @@ def test_a_deliberately_hidden_number_is_key_whatever_its_label_says(technique, 
 @pytest.mark.parametrize("kind", ["amount", "number"])
 def test_a_flagged_number_without_a_label_is_key(technique, kind):
     assert is_critical(unconfirmed("", kind, [technique]))
+    # A scan's text layer is hidden for a good reason; any other finding still counts there.
+    assert is_critical(unconfirmed("", kind, [technique], "page")) is (technique != "invisible_text")
+
+
+@pytest.mark.parametrize("label", ["Date", "Fee", "settle", "is the greater of", "T\u043etal"])
+def test_an_invisible_number_with_no_picture_behind_it_is_key_whatever_its_label_says(label):
+    assert is_critical(unconfirmed(label, techniques=["invisible_text"]))
+    assert not is_critical(unconfirmed(label, techniques=["invisible_text"], behind="picture"))
 
 
 @pytest.mark.parametrize("label", [
@@ -48,7 +59,7 @@ def test_a_key_label_counts_in_lower_case_too(label):
                                    "pay more than", "a total of", "when your balance is over"])
 def test_a_sentence_from_fine_print_is_not_a_key_label(label):
     assert not is_critical(unconfirmed(label))
-    assert not is_critical(unconfirmed(label, techniques=["invisible_text"]))
+    assert not is_critical(unconfirmed(label, techniques=["invisible_text"], behind="page"))
 
 
 @pytest.mark.parametrize("label,kind,techniques", [
@@ -61,7 +72,7 @@ def test_a_sentence_from_fine_print_is_not_a_key_label(label):
     ("", "date", ["covered_text"]),
 ])
 def test_line_items_and_dates_stay_minor(label, kind, techniques):
-    field = unconfirmed(label, kind, techniques)
+    field = unconfirmed(label, kind, techniques, behind="page" if techniques else "")
     assert not is_critical(field)
     assert decide([field], [])[0] == Verdict.PASS
 

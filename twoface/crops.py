@@ -11,7 +11,7 @@ from typing import Optional
 import pymupdf
 
 from .fields import Candidate, _same_line as same_line
-from .tokens import RAW_FLAGS, Box, Token
+from .tokens import RAW_FLAGS, Box, Token, area, intersect_area
 
 DPI = 400
 SMALL_DPI = 600       # for text under ~9 pt tall
@@ -105,6 +105,17 @@ def digits_after_mask(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:
     a0, b0, a1, b1 = disp(page, (digits[0][0], y0, digits[-1][2], y1))
     _, top, right, bottom = pad((a0, b0, a1, b1))
     return (a0 - 0.05 * (b1 - b0), top, right, bottom)
+
+
+def page_scan(page: "pymupdf.Page", visible: Box) -> list[Box]:
+    """The pictures that make up a scanned page, if this is one: together they cover half of the
+    page or more. A scan can be one photo, a stack of strips, or a black and white mask."""
+    boxes = [tuple(r) for kind, r in page.get_bboxlog() if kind in ("fill-image", "fill-imgmask")]
+    return boxes if sum(intersect_area(b, visible) for b in boxes) >= 0.5 * area(visible) else []  # type: ignore[arg-type]
+
+
+def on_scan(bbox: Box, scan: list[Box]) -> bool:
+    return bool(scan) and sum(intersect_area(bbox, b) for b in scan) >= 0.8 * max(area(bbox), 1e-6)
 
 
 def own_place(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:

@@ -64,7 +64,9 @@ def reconcile_field(
     ocr: Optional[OcrResult],
     vision: Optional[VisionFn] = None,
     over_image: bool = False,
+    on_scan: bool = False,
 ) -> FieldResult:
+    """`over_image`: the number lies on a picture. `on_scan`: on a picture of the whole page."""
     hits = techniques_for(findings, c.token.bbox)
     techniques: list[str] = []
     for h in hits:
@@ -76,8 +78,10 @@ def reconcile_field(
     primary = techniques[0] if techniques else None
 
     def result(status, human, attack, by, conf=None, extra=()):
-        return FieldResult(**base, human_sees=human, status=status, attack_type=attack,
-                           evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
+        f = FieldResult(**base, human_sees=human, status=status, attack_type=attack,
+                        evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
+        f._behind = "page" if on_scan else "picture" if over_image else ""
+        return f
 
     # Layer 2 switched off: any technique means we cannot vouch for the number. Nobody looked
     # at the page, so no field has a human_sees, and every field says why.

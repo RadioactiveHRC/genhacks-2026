@@ -24,7 +24,7 @@ from typing import Callable, Optional, Union
 import pymupdf
 
 from . import layer3_vision
-from .crops import is_own_label
+from .crops import is_own_label, on_scan, page_scan
 from .errors import NotAPDF, PDFTooLarge, SettingError, TooManyPages
 from .fields import dedupe_names, find_candidates
 from .label_check import check_label
@@ -228,6 +228,7 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
             timings["layer1"] += (time.perf_counter() - t) * 1000
 
             page_fields: list[FieldResult] = []
+            scan = page_scan(page, visible)
             labels_read: dict[tuple[Box, ...], str] = {}  # what OCR read where a label is, by its words' places
             for i, cand in enumerate(cands):
                 ocr = None
@@ -245,9 +246,9 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
                     unchecked += ocr.skipped
                     ocr_errors += ocr.error
                     timings["layer2"] += (time.perf_counter() - t) * 1000
-                over_image = _over_image(cand.token.bbox, images)
+                box = cand.token.bbox
                 result = reconcile_field(cand, page.number, f"p{page.number}-f{i}", page_findings,
-                                         ocr, vision, over_image=over_image)
+                                         ocr, vision, over_image=_over_image(box, images), on_scan=on_scan(box, scan))
                 if run_ocr:
                     t = time.perf_counter()
                     result = check_label(page, cand, result, tokens, page_findings, budget, labels_read)
