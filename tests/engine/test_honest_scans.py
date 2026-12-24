@@ -45,7 +45,12 @@ def test_a_table_whose_text_layer_lies_too_high_is_not_blocked():
             ("Gross Pay", "23,386.25", "47,304.54", "23,465.45")]
     head = [(50, "Description"), (158, "Current"), (242, "YTD"), (311, "Prior")]
     table = [[(50, label)] + [right(192 + 70 * i, n) for i, n in enumerate(numbers)] for label, *numbers in rows]
-    passes(make.scan([head] + table, up=4))
+    pdf = make.scan([head] + table, up=4)
+    passes(pdf)
+    page = pymupdf.open(stream=pdf)[0]
+    others = [c for c in find_candidates(build_tokens(page), tuple(page.rect)) if c.token.bbox[0] > 200]
+    seen = [(c.token.agent_text, r.value) for c in others for r in [layer2.read_candidate(page, c)] if r.source == "label"]
+    assert seen and all(value and value.strip("$") == said for said, value in seen), seen
 
 
 def test_a_number_under_a_stamp_is_not_a_lie_because_of_the_first_column():
