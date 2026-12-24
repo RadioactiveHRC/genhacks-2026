@@ -87,6 +87,14 @@ def label_region(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:
     return (x1 + 2, cy - h / 2, x1 + 262, cy + h / 2)
 
 
+def own_place(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:
+    """Where the number itself stands, if that is on the displayed page. Text off the page, or
+    with no width, has no place of its own."""
+    box = disp(page, cand.token.bbox)
+    clip = display_clip(page, box)
+    return box if clip is not None and clip.width >= 0.5 * (box[2] - box[0]) else None
+
+
 def line_height(cand: Candidate) -> float:
     """Text size = the short side of the box (works for rotated text too)."""
     x0, y0, x1, y1 = cand.token.bbox

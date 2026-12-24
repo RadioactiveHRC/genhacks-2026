@@ -138,3 +138,24 @@ def override(said: str, over: str = "Total Due:", number: str = "$4,200.00", als
         pdf.pages[0].Contents = pdf.make_stream(content)
         pdf.save(out)
     return out.getvalue()
+
+
+def scan(lines: list[list[tuple[float, str]]], size: float = 10, up: float = 0, gray: float = 0, dpi: int = 200,
+         instead: dict = {}) -> bytes:
+    """An honest searchable scan: a photo of the whole page, and each of its words as invisible text,
+    `up` points too high. `lines`: the (x, words) on each line. `gray`: how pale the words without a
+    digit are. `instead`: {printed word: what the text layer says}."""
+    paper = pymupdf.open().new_page(width=612, height=792)
+    for n, line in enumerate(lines):
+        for x, said in line:
+            pale = 0 if any(ch.isdigit() for ch in said) else gray
+            paper.insert_text((x, 100 + 1.45 * size * n), said, fontsize=size, color=(pale,) * 3)
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_image(page.rect, stream=paper.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).tobytes("png"))
+    for x0, y0, x1, y1, word, *_ in paper.get_text("words"):
+        said, tall = instead.get(word, word), 0.78 * (y1 - y0)
+        at = pymupdf.Point(x0, y1 - 0.24 * (y1 - y0) - up)
+        stretch = pymupdf.Matrix((x1 - x0) / pymupdf.get_text_length(said, "helv", tall), 1)
+        page.insert_text(at, said, fontsize=tall, render_mode=3, morph=(at, stretch))
+    return doc.tobytes(deflate=True)

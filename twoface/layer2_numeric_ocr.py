@@ -24,10 +24,11 @@ from typing import Callable, Optional
 import pymupdf
 from PIL import Image, ImageOps
 
-from .crops import (DPI, SMALL_DPI, crop_boxes, display_clip, dpi_for, label_region, line_height, rotations, widen)
+from .crops import (DPI, SMALL_DPI, crop_boxes, display_clip, dpi_for, label_region, line_height,
+                    rotations, widen)
 from .errors import SettingError
-from .fields import Candidate, classify, extract_value, normalize, values_in
-from .printed import BORDER, Word, count_glyphs, cut, ends_with, pieces, remove_rules, which_piece
+from .fields import Candidate, extract_value, normalize, values_in
+from .printed import BORDER, Word, cut, pieces, remove_rules, which_piece
 from .render import MAX_CROP_PIXELS, render_capped
 from .tokens import Box
 
@@ -126,6 +127,8 @@ class OcrResult:
     alt_values: list[str] = field(default_factory=list)  # values seen by re-reads (for agreement)
     # When several separate things are printed in the crop: the values in each and its confidence, left to right.
     pieces: list[tuple[list[str], float]] = field(default_factory=list)
+    # Every word as (number of its piece, x0, x1, text): pixels of the picture, then points of the page.
+    places: list[tuple[int, float, float, str]] = field(default_factory=list)
 
 
 class OcrBudgetSpent(Exception):
@@ -283,11 +286,16 @@ def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI, psm: Opt
     # A blank crop (no ink) can't hide a value, so don't spend fallback calls on it.
     text, conf, words = _tesseract(img, kind, fallbacks=ink, psm=psm, budget=budget)
     values = values_in(kind, text, [w.text for w in words])
-    if apart or (agrees and any(map(agrees, values))):
+    result = OcrResult(text=text, value=extract_value(kind, text), conf=conf, ink=ink, png=_png(img),
+                       all_values=values, places=[(0, w.x0, w.x1, w.text) for w in words])
+    if words and (apart or (agrees and any(map(agrees, values)))):
         found = pieces(img)
-        if len(found) > 1 and words:
-            return _read_pieces(img, kind, conf, words, found, budget, agrees)
-    return OcrResult(text=text, value=extract_value(kind, text), conf=conf, ink=ink, png=_png(img), all_values=values)
+        if len(found) > 1:
+            result = _read_pieces(img, kind, conf, words, found, budget, agrees)
+        points = clip.width / (img.width - 2 * BORDER)
+        result.places = [(i, clip.x0 + (a - BORDER) * points, clip.x0 + (b - BORDER) * points, said)
+                         for i, a, b, said in result.places]
+    return result
 
 
 def _read_pieces(img: Image.Image, kind: str, conf: float, words: list[Word], found: list[tuple[int, int]],
@@ -297,6 +305,8 @@ def _read_pieces(img: Image.Image, kind: str, conf: float, words: list[Word], fo
     word for two of them, each is read again by itself."""
     where = [which_piece(w, found) for w in words]
     again = {i for hit in where if len(hit) > 1 for i in hit}
+    places: list[tuple[int, float, float, str]] = [(hit[0], w.x0, w.x1, w.text)
+                                                   for w, hit in zip(words, where) if hit[0] not in again]
     read: list[tuple[list[str], float]] = []  # the values in each piece, and the confidence
     pictures = []
     for i, (x0, x1) in enumerate(found):
@@ -305,63 +315,20 @@ def _read_pieces(img: Image.Image, kind: str, conf: float, words: list[Word], fo
             alone = cut(img, x0, x1)
             _, sure, reread_words = _tesseract(alone, kind, fallbacks=False, budget=budget)
             own = [w.text for w in reread_words]
+            places.append((i, x0, x1, "".join(own)))
         read.append((values_in(kind, "".join(own), own), sure))
         pictures.append(alone)
     # One value per piece: the text layer's if the piece shows it, else the longest.
     shown = [next(filter(agrees, values), None) or max(values, key=len, default="") for values, _ in read]
     best = max(range(len(read)), key=lambda i: (bool(agrees and shown[i] and agrees(shown[i])), len(shown[i])))
     return OcrResult(text=" ".join(filter(None, shown)), value=shown[best] or None, conf=read[best][1], ink=True,
-                     png=_png(pictures[best]), all_values=list(dict.fromkeys(v for vs, _ in read for v in vs)), pieces=read)
+                     png=_png(pictures[best]), all_values=list(dict.fromkeys(v for vs, _ in read for v in vs)), pieces=read,
+                     places=places)
 
-
-# --- next to the label ----------------------------------------------------------
 
 def _agrees(cand: Candidate) -> Callable[[str], bool]:
     agent_norm = cand.agent_norm
     return lambda value: normalize(cand.kind, value, cand.masked) == agent_norm
-
-
-def _beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Optional[OcrBudget]) -> Optional[OcrResult]:
-    """The number printed next to the label, for text that has no place of its own on the page.
-
-    A line can hold more numbers than the label's own ("Total Due: $4,200.00   Credit limit:
-    $9,300.00"), so only the first one counts. The text layer's value is confirmed by that
-    one alone, and only if nothing else is printed in front of it. If it is there, but not
-    clearly the label's, the result is unclear(). None: no number at all."""
-    rec = _ocr_box(page, region, cand.kind, budget=budget, agrees=_agrees(cand), apart=True)
-    if not rec.value:
-        return None
-    read = rec.pieces or [(rec.all_values, rec.conf)]
-    first = next(i for i, (values, _) in enumerate(read) if values)
-    values, conf = read[first]
-    near = next((v for v in values if classify(v) == cand.kind), values[0])
-    if _agrees(cand)(near):
-        if not _first_after_label(page, cand, region, first, near, budget):
-            return unclear()
-    elif cand.kind == "amount" and classify(near) != "amount":
-        # "4200", or "USD" read as digits. The next clean amount may be the label's own: good
-        # enough to show a difference with, never to confirm anything.
-        near, conf = next(((v, c) for vs, c in read for v in vs if classify(v) == "amount"), (near, conf))
-        if _agrees(cand)(near):
-            return unclear()
-    rec.value, rec.conf, rec.all_values, rec.source = near, conf, [near], "label"
-    return rec
-
-
-def _first_after_label(page: "pymupdf.Page", cand: Candidate, region: Box, piece: int, value: str,
-                       budget: Optional[OcrBudget]) -> bool:
-    """Is `value`, found in piece number `piece` of the strip, the first thing printed after the
-    label? The tail of the label itself may come before it: text boxes on scans are often too short."""
-    img, _ = _prepare(page, display_clip(page, region))
-    found = pieces(img)
-    if not found:
-        return True
-    x0, x1 = found[min(piece, len(found) - 1)]
-    if piece == 0 and count_glyphs(img, x0, x1) <= len(value) + 1:
-        return True
-    seen, _, _ = _tesseract(cut(img, 0, x1), "text", budget=budget)
-    before, number, _ = seen.partition(value.lstrip("$-("))
-    return bool(number) and ends_with(cand.label, before)
 
 
 # --- public ---------------------------------------------------------------------------
@@ -380,7 +347,8 @@ def read_candidate(page: "pymupdf.Page", cand: Candidate, budget: Optional[OcrBu
         best = OcrResult(source="none", ink=any(r.ink for r in results))
         region = label_region(cand, page)
         if region is not None:
-            rec = _beside_label(page, cand, region, budget)
+            from .beside_label import beside_label  # it needs this module's _ocr_box
+            rec = beside_label(page, cand, region, budget, best.ink)
             if rec is not None:
                 return rec
         return best

@@ -75,6 +75,12 @@ def test_only_the_number_next_to_the_label_can_confirm_a_number_off_the_page(pri
     assert_not_confirmed(make.off_the_page(*printed, **more), more.get("said", "$9,300.00"))
 
 
+def test_the_first_number_after_the_label_shows_that_one_off_the_page_is_a_lie():
+    report = verify_pdf(make.off_the_page(("$4,200.00", 150), ("$9,300.00", 270)))
+    field = of(report, "$9,300.00")[0]
+    assert field.status == FieldStatus.MISMATCH and field.human_sees == "$4,200.00"
+
+
 def test_the_labels_own_number_still_confirms_one_off_the_page():
     report = verify_pdf(make.off_the_page(("$4,200.00", 150), said="$4,200.00"))
     assert report.verdict == Verdict.PASS and of(report, "$4,200.00")[0].status == FieldStatus.MATCH
@@ -96,6 +102,18 @@ def test_the_number_of_an_earlier_label_confirms_nothing(earlier, own):
     assert report.verdict != Verdict.PASS, report.summary
     on_page, off_page = of(report, "$9,300.00")
     assert on_page.status == FieldStatus.MATCH and off_page.status == FieldStatus.REVIEW
+
+
+def test_an_earlier_labels_date_does_not_confirm_a_date_off_the_page():
+    """A date is never a key field, so this one is up to the rule for the whole document."""
+    def draw(c):
+        make.text(c, "Invoice Date:", 72, 692, "visible")
+        make.text(c, "11/02/2026", 300, 692, "visible")
+        make.text(c, "Pay before", 72, 652, "visible")
+        make.text(c, "11/02/2026", 150, 842, "visible")
+        make.picture(c, "12/31/2026", 300, 652)
+    report = verify_pdf(make.page(draw, crop=True))
+    assert report.verdict == Verdict.REVIEW and "outside the visible page" in report.summary
 
 
 # --- a vision model that agrees with a guess ------------------------------------------
