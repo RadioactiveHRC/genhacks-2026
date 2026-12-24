@@ -46,6 +46,10 @@ _CRITICAL_LABEL = re.compile(
     r"total|due|balance|net|gross|pay|amount|payment|remit|deposit|account|acct|routing|aba|iban|owed|sum",
     re.I,
 )
+# The same words as whole words, for a label in lower case: "net" is not in "ethernet cable", and
+# "payments" is a list and not one amount. Two together are fine ("totaldue", "netpay").
+_KEY_WORD = r"(?:sub)?total|due|balance|net|gross|pay(?:able|ment)?|amount|remit(?:tance)?|deposit|account|acct|routing|aba|iban|owed|sum"
+_KEY_WORDS = re.compile(rf"(?<![a-z])(?:{_KEY_WORD})+(?![a-z])")
 # What Layer 1 finds when text was kept off the page on purpose. Not invisible_text: every word of
 # a searchable scan's OCR layer has it, and an honest scan has line items that OCR cannot read.
 _HIDING = HIDING - {"invisible_text"}
@@ -60,7 +64,7 @@ def is_critical(f: FieldResult) -> bool:
 
     Bank accounts and routing numbers always count, dates never. Money counts when its printed
     label says total / due / balance / net pay etc., in any case of letters, unless the label is
-    a sentence fragment from fine print. The label comes from the
+    a lower-case piece of a sentence ("the security deposit is $500.00"). The label comes from the
     text layer, which whoever made the file wrote, so it cannot make a number minor that Layer 1
     saw being hidden, and a number Layer 1 flagged that has no label at all counts too. The text
     layer of a scanned page is hidden for a good reason, so that alone says nothing: forms print
@@ -77,8 +81,8 @@ def is_critical(f: FieldResult) -> bool:
         return False
     # An invisible character inside "total" must not stop the word from being found.
     label = "".join(c for c in unicodedata.normalize("NFKC", f.label) if unicodedata.category(c) != "Cf")
-    if label[:1].islower() and _ENDS_MID_SENTENCE.search(label):
-        return False
+    if label[:1].islower():
+        return not f._in_sentence and not _ENDS_MID_SENTENCE.search(label) and bool(_KEY_WORDS.search(label.lower()))
     return bool(_CRITICAL_LABEL.search(label))
 
 

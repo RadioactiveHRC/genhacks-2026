@@ -81,6 +81,7 @@ def reconcile_field(
         f = FieldResult(**base, human_sees=human, status=status, attack_type=attack,
                         evidence=evidence + list(extra), ocr_confidence=conf, decided_by=by)
         f._behind = "page" if on_scan else "picture" if over_image else ""
+        f._in_sentence = c.in_sentence
         return f
 
     # Layer 2 switched off: any technique means we cannot vouch for the number. Nobody looked

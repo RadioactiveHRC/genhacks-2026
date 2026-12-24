@@ -197,6 +197,7 @@ class Candidate:
     name: str
     masked: int  # masked_digits() of the agent's text; 0 for a number shown whole
     label_bbox: Optional[Box]  # last word of the label (for label-anchored recovery)
+    in_sentence: bool = False  # the label is a lower-case piece of the sentence that the number stands in
 
     @property
     def agent_norm(self) -> str:
@@ -288,6 +289,16 @@ def _find_label(token: Token, tokens: list[Token], page_rect: Box) -> tuple[str,
     return "", None
 
 
+def _in_sentence(label: str, label_bbox: Optional[Box], token: Token, tokens: list[Token]) -> bool:
+    """"days. If you pay $70.25": lower case, and the number comes like the next word. After a
+    field's label there is a colon or a wide gap."""
+    if not label[:1].islower() or label_bbox is None:
+        return False
+    last = next((t for t in tokens if t.bbox == label_bbox), None)
+    gap, height = token.bbox[0] - label_bbox[2], token.bbox[3] - token.bbox[1]
+    return last is not None and not last.agent_text.endswith(":") and _same_line(label_bbox, token.bbox) and gap < 0.8 * height
+
+
 def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
     """Classify every token; keep only financial ones, with labels and names."""
     out: list[Candidate] = []
@@ -302,7 +313,8 @@ def find_candidates(tokens: list[Token], page_rect: Box) -> list[Candidate]:
             continue
         counters[kind] = counters.get(kind, 0) + 1
         name = snake_case(label) or f"{kind}_{counters[kind]}"
-        out.append(Candidate(tok, kind, label, name, masked_digits(tok.agent_text), label_bbox))
+        out.append(Candidate(tok, kind, label, name, masked_digits(tok.agent_text), label_bbox,
+                             _in_sentence(label, label_bbox, tok, tokens)))
     return out
 
 

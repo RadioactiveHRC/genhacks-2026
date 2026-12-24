@@ -5,8 +5,9 @@ import pytest
 import place_pdfs as make
 from twoface import engine, verify_pdf
 from twoface import layer2_numeric_ocr as layer2
-from twoface.fields import classify
+from twoface.fields import classify, find_candidates
 from twoface.schema import FieldStatus, Verdict
+from twoface.tokens import build_tokens
 
 
 def passes(pdf: bytes):
@@ -78,3 +79,13 @@ def test_an_unread_number_without_a_label_holds_back_no_scan(monkeypatch, scanne
     assert number.label == "" and number.status == FieldStatus.REVIEW and "invisible_text" in number.techniques
     assert ("4,200.00" in report.summary) is not scanned
     assert "_behind" not in report.model_dump_json()
+
+
+# --- numbers in running text --------------------------------------------------------------
+
+@pytest.mark.parametrize("line, sentence", [
+    ("and the security deposit is $500.00", True), ("days. If you pay $70.25", True), ("total due: $500.00", False),
+    ("total due|$500.00", False), ("Total Due $500.00", False)])
+def test_a_number_inside_a_sentence_is_told_from_a_field(line, sentence):
+    page = pymupdf.open(stream=printed(line, size=9))[0]
+    assert [c.in_sentence for c in find_candidates(build_tokens(page), tuple(page.rect))] == [sentence]

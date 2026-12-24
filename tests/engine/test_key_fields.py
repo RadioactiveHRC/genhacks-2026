@@ -14,11 +14,11 @@ from twoface.verdict import decide, is_critical
 H = 792
 
 
-def unconfirmed(label: str, kind: str = "amount", techniques=(), behind="") -> FieldResult:
+def unconfirmed(label: str, kind: str = "amount", techniques=(), behind="", in_sentence=False) -> FieldResult:
     """`behind`: "page" for the text layer of a scanned page, "picture" for text on a smaller image."""
     field = FieldResult(id="f", page=0, bbox=(0, 0, 1, 1), kind=kind, label=label, name="f", agent_reads="$1.00",
                         human_sees=None, status=FieldStatus.REVIEW, techniques=list(techniques))
-    field._behind = behind
+    field._behind, field._in_sentence = behind, in_sentence
     return field
 
 
@@ -60,6 +60,18 @@ def test_a_key_label_counts_in_lower_case_too(label):
 def test_a_sentence_from_fine_print_is_not_a_key_label(label):
     assert not is_critical(unconfirmed(label))
     assert not is_critical(unconfirmed(label, techniques=["invisible_text"], behind="page"))
+
+
+@pytest.mark.parametrize("label", ["the security deposit is", "days. If you pay", "returned payment fee is", "total due"])
+def test_a_lower_case_label_inside_a_sentence_is_not_a_key_label(label):
+    assert not is_critical(unconfirmed(label, in_sentence=True))
+    assert is_critical(unconfirmed(label, techniques=["covered_text"], in_sentence=True))
+
+
+@pytest.mark.parametrize("label", ["ethernet cable", "internet access", "network switch", "payroll services",
+                                   "payments and credits", "accounting, 3 hours", "summary"])
+def test_a_key_word_inside_another_word_does_not_count(label):
+    assert not is_critical(unconfirmed(label))
 
 
 @pytest.mark.parametrize("label,kind,techniques", [
