@@ -5,6 +5,7 @@ it can. The hostile files are the smoke test's (scripts/smoke_pdfs.py): a few KB
 from bytes. This process never opens one; only a sandbox child does.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -415,16 +416,23 @@ def test_the_proc_reader_adds_up_a_child_and_all_it_started(tmp_path):
     assert sandbox.tree_rss(str(tmp_path), 13, 4096) == 0
 
 
-def two_of_us(measure) -> None:
-    """`measure` sees this process, and more once it has started another one."""
-    alone = measure()
-    helper = subprocess.Popen([sys.executable, "-S", "-c", "print(flush=True); input()"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+@contextlib.contextmanager
+def waiting(**options):
+    """A small process that does nothing until the block ends."""
+    process = subprocess.Popen([sys.executable, "-S", "-c", "print(flush=True); input()"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, **options)
     try:
-        helper.stdout.readline()
-        assert measure() > alone + MIB > 2 * MIB
+        process.stdout.readline()
+        yield process
     finally:
-        helper.communicate(b"\n")
+        process.communicate(b"\n")
+
+
+def two_of_us(measure, **options) -> None:
+    """`measure` sees something, and more once another process has started."""
+    alone = measure()
+    with waiting(**options):
+        assert measure() > alone + MIB > 2 * MIB
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads the real /proc")
@@ -434,7 +442,10 @@ def test_the_proc_reader_on_this_system():
 
 @pytest.mark.skipif(sys.platform == "linux", reason="Linux reads /proc instead")
 def test_ps_on_this_system():
-    two_of_us(lambda: sandbox.group_rss(os.getpgrp()))
+    # A group of its own: in a full test run this process holds 700 MB, and a busy Mac moves some of them
+    # out of memory between the two measurements.
+    with waiting(process_group=0) as first:
+        two_of_us(lambda: sandbox.group_rss(first.pid), process_group=first.pid)
 
 
 # --------------------------------------------------------------------------- through the API

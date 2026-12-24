@@ -1,0 +1,111 @@
+/* Every animation on the site. styles.css says how things look at rest; this file says how they arrive.
+   House rules (web/tests/motion.test.mjs checks them):
+   - only transform, opacity and a stroke being drawn are animated, so nothing is laid out twice;
+   - times, curves and distances come from tokens.css;
+   - entrances use "backwards", never a hidden resting state: if an animation does not run, the content is there;
+   - only loading states loop;
+   - with prefers-reduced-motion everything is simply in place. */
+
+/* ---------- page and scroll ---------- */
+.view { animation: page-in var(--base) var(--ease) backwards; }
+.reveal { transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease); }
+.reveal.waiting { opacity: 0; transform: translateY(var(--move-m)); transition: none; }
+.swap { animation: rise-s var(--base) var(--ease) backwards; }
+.count { position: relative; display: inline-block; white-space: nowrap; } .count-live { position: absolute; left: 0; top: 0; }
+.count.running .count-final { opacity: 0; } .proof .count-live { left: auto; right: 0; } /* "96.2%" is wider than "100%": grow away from the label */
+.actions .text-link span, .links circle { transition: transform var(--fast) var(--ease); }
+.actions .text-link span { display: inline-block; } .actions .text-link:hover span { transform: translateX(3px); }
+
+/* ---------- hero: one sheet of paper turns out to be two ---------- */
+.animate h1 span, .animate .lede, .animate .actions { animation: rise var(--slow) var(--ease) backwards; }
+.animate h1 span + span { animation-delay: var(--stagger); } .animate .lede { animation-delay: calc(var(--stagger) * 2); } .animate .actions { animation-delay: calc(var(--stagger) * 3); }
+/* The machine's copy starts exactly under the paper and slides out from beneath it. */
+.animate .two-sheets .human { z-index: 1; animation: part-left var(--hero) var(--base) var(--glide) backwards; }
+.animate .two-sheets > .agent { animation: part-right var(--hero) var(--base) var(--glide) backwards; }
+.animate .two-sheets > .agent mark::before { animation: wipe var(--base) calc(var(--hero) + var(--fast)) var(--ease) backwards; }
+.animate .two-sheets > .agent div:last-child > dd > mark::before { animation-delay: calc(var(--hero) + var(--fast) + var(--stagger) * 2); }
+.proof.ready li { animation: rise var(--slow) var(--ease) backwards; }
+.proof li:nth-child(2) { animation-delay: var(--stagger); } .proof li:nth-child(3) { animation-delay: calc(var(--stagger) * 2); }
+
+/* ---------- demo ---------- */
+.scenario-slot { display: grid; animation: rise var(--slow) calc(var(--i) * var(--stagger)) var(--ease) backwards; }
+.error { animation: rise-s var(--base) var(--ease) backwards; }
+.analyzing { animation: fade var(--base) var(--ease) backwards; }
+.scan-beam { animation: scan var(--loop) ease-in-out infinite alternate; }
+.scan-layers b::before { animation: listen var(--loop) calc(var(--i) * var(--base)) ease-in-out infinite alternate; }
+.spinner { animation: spin calc(var(--loop) / 2) linear infinite; }
+.sk-line { animation: listen calc(var(--loop) / 2) ease-in-out infinite alternate; }
+
+/* The verdict. BLOCK is stamped down hard and sends out one ring, PASS settles and ticks itself,
+   REVIEW comes in from the side and has not quite made up its mind. */
+.fresh .badge.bad { animation: stamp var(--slow) var(--ease) backwards; }
+.fresh .badge.bad::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 0 3px var(--red); opacity: 0; animation: ring var(--count) var(--fast) var(--ease); }
+.fresh .badge.ok { animation: settle var(--slow) var(--land) backwards; }
+.fresh .badge.warn { animation: hesitate var(--count) var(--ease) backwards; }
+.fresh .badge path { animation: draw var(--base) var(--fast) var(--ease) backwards; }
+.fresh .verdict > p, .fresh .risk { animation: rise-s var(--slow) var(--base) var(--ease) backwards; }
+.fresh .verdict > .summary { animation-delay: calc(var(--base) + var(--stagger)); } .fresh .risk { animation-delay: calc(var(--base) + var(--stagger) * 2); }
+.fresh .risk-track i { animation: grow var(--slow) var(--slow) var(--ease) backwards; }
+/* The two faces come apart, the page's boxes light up, then each changed value is wired to its twin. */
+.fresh .face-page { animation: from-right var(--slow) var(--stagger) var(--ease) backwards; } .fresh .face-text { animation: from-left var(--slow) var(--stagger) var(--ease) backwards; }
+.fresh .box { animation: fade var(--base) calc(var(--slow) + var(--i) * var(--stagger) / 2) var(--ease) backwards; }
+/* A phone hides one face at a time, and showing it again would replay the wait: once is enough. */
+.fresh .switched .box { animation: none; }
+.fresh .links path { animation: draw var(--slow) calc(var(--count) + var(--i) * var(--fast)) var(--ease) backwards; }
+.fresh .links circle { transform-box: fill-box; transform-origin: center; animation: pop var(--base) calc(var(--count) + var(--base) + var(--i) * var(--fast)) var(--land) backwards; }
+.fresh .reveal:not(.waiting) .fields tbody tr { animation: rise-s var(--base) calc(min(var(--i), 8) * var(--stagger)) var(--ease) backwards; }
+/* What the agent did. */
+.run.bad, .run.warn { animation: rise var(--slow) var(--ease) backwards; } .run.ok { animation: settle var(--slow) var(--land) backwards; }
+.run.ok .run-head path { animation: draw var(--slow) var(--fast) var(--ease) backwards; }
+
+/* ---------- benchmark ---------- */
+.reveal:not(.waiting) .bar div { animation: grow var(--count) calc(var(--i, 0) * var(--stagger)) var(--ease) backwards; }
+.pair .stat.bad { animation: from-right var(--slow) var(--ease) backwards; } .pair .stat.ok { animation: from-left var(--slow) var(--ease) backwards; }
+.pair .stat.ok::before { animation: arrow-in var(--slow) var(--slow) var(--land) backwards; }
+.dots .hit { animation: pop var(--fast) calc(var(--i) * var(--tick)) var(--ease) backwards; }
+/* The guard switches on: the same documents, and the red goes out one by one. */
+.dots .was::after { animation: put-out var(--base) calc(var(--count) + var(--i) * var(--tick)) var(--ease) backwards; }
+
+/* ---------- how it works ---------- */
+.reveal:not(.waiting) .threat-side.human { animation: from-left var(--slow) var(--ease) backwards; }
+.reveal:not(.waiting) .link-line::before { animation: grow var(--base) var(--base) var(--ease) backwards; }
+.reveal:not(.waiting) .link-line::after { animation: travel var(--count) var(--base) var(--ease) backwards; }
+.reveal:not(.waiting) .threat-side.agent { animation: from-left var(--slow) var(--slow) var(--ease) backwards; }
+.reveal:not(.waiting) .threat-side.agent b { transform-origin: left; animation: settle var(--slow) calc(var(--slow) + var(--base)) var(--land) backwards; }
+.reveal:not(.waiting) .stage { animation: rise var(--slow) calc(var(--i) * var(--base)) var(--ease) backwards; }
+.reveal:not(.waiting) .stage + .stage::before { animation: grow var(--base) calc(var(--i) * var(--base)) var(--ease) backwards; }
+.reveal:not(.waiting) .stage + .stage::after { animation: travel var(--slow) calc(var(--i) * var(--base)) var(--ease) backwards; }
+.copy .icon path { animation: draw var(--base) var(--ease) backwards; }
+
+@keyframes page-in { from { opacity: 0; transform: translateX(calc(var(--dir, 0) * var(--move-l))); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes rise { from { opacity: 0; transform: translateY(var(--move-m)); } }
+@keyframes rise-s { from { opacity: 0; transform: translateY(var(--move-s)); } }
+@keyframes from-right { from { opacity: 0; transform: translateX(var(--move-l)); } }
+@keyframes from-left { from { opacity: 0; transform: translateX(calc(var(--move-l) * -1)); } }
+@keyframes part-left { from { transform: translateX(calc(50% + var(--gap) / 2)); } }
+@keyframes part-right { from { transform: translateX(calc(-50% - var(--gap) / 2)); } }
+@keyframes wipe { from { transform: scaleX(0); } }
+@keyframes grow { from { transform: scale(var(--from-x, 0), var(--from-y, 1)); } }
+@keyframes pop { from { opacity: 0; transform: scale(.4); } }
+@keyframes stamp { from { opacity: 0; transform: scale(1.7); } 55% { opacity: 1; transform: scale(.96); } }
+@keyframes ring { from { opacity: .7; transform: none; } to { opacity: 0; transform: scale(1.22, 1.5); } }
+@keyframes settle { from { opacity: 0; transform: translateY(var(--move-m)) scale(.94); } }
+@keyframes hesitate { from { opacity: 0; transform: translateX(calc(var(--move-l) * -1)); } 45% { opacity: 1; transform: translateX(var(--move-s)); } 75% { transform: translateX(-3px); } }
+@keyframes draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
+@keyframes travel { from { opacity: 0; transform: translate(var(--back, 0), var(--up, 0)); } 30% { opacity: 1; } }
+@keyframes arrow-in { from { opacity: 0; transform: translate(-50%, -50%) scale(.4); } }
+@keyframes put-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(.4); } }
+@keyframes scan { from { transform: none; } to { transform: translateY(var(--scan-h)); } }
+@keyframes listen { from { opacity: 1; } to { opacity: .25; } } /* never on text: it would be too faint to read */
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* On phones the connecting lines run down the page. */
+@media (max-width: 767px) { .link-line::before, .stage + .stage::before { --from-x: 1; --from-y: 0; transform-origin: top; } }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .reveal.waiting { opacity: 1; transform: none; }
+}
+@media print { .reveal.waiting { opacity: 1; transform: none; } }

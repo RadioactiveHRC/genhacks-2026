@@ -6,7 +6,7 @@
 
 ## Status (updated Dec 20)
 - ✅ **MVP merged to `main`** (PR #1, Dec 19). That covers the 3-layer engine, 8 attack techniques, the demo agents, the API, the web demo, the MCP tool, Docker, and 77 passing tests.
-- ✅ **Go/no-go passed.** All 72 attacks are blocked; false alarms are 0/31 on held-out real PDFs and 2/110 across all benign docs (both REVIEW, none blocked). Peak memory is 280 MB. Full numbers are in `eval/results/report.md`.
+- ✅ **Go/no-go passed.** All 72 attacks are blocked; false alarms are 1/31 on held-out real PDFs and 3/110 across all benign docs (all REVIEW, none blocked). Peak memory is 287 MB. Full numbers are in `eval/results/report.md`.
 - ⏭️ **Next:**
   - deploy the Docker image to Deployxa and test it at 512 MB
   - run the PhantomLint/Seenline baselines

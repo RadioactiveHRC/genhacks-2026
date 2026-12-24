@@ -32,6 +32,7 @@ from .layer1_structural import analyze_page
 from .layer2_numeric_ocr import (OcrBudget, _keep_tesseract_temp_files_findable, not_checked, read_candidate,
                                   reread, require_tesseract, unclear)
 from .override_text import check_overrides
+from .page_reading import PageReading
 from .reconcile import reconcile_field
 from .render import free_pdf_cache, is_mupdf_error
 from .schema import FieldResult, Finding, PageInfo, Report, Verdict
@@ -178,7 +179,8 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
     try:
         if doc.page_count > max_pages:
             raise TooManyPages(f"PDF has {doc.page_count} pages (max {max_pages})")
-        if doc.page_count == 0:
+        reading = PageReading(doc) if doc.page_count else None  # this can correct the page count
+        if reading is None or doc.page_count == 0:
             raise NotAPDF("PDF has no pages")
 
         timings = {"tokens": 0.0, "layer1": 0.0, "layer2": 0.0, "layer3": 0.0}
@@ -212,14 +214,24 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
         borrowed: list[str] = []  # off the page, and only another label's printed number is like it
         labels: list[LabelToRead] = []  # labels to compare with the page, once every number is read
         ocr_errors = 0  # fields where Tesseract was missing or crashed
-        for page in doc:  # lazily loads one page at a time
+        unread: list[int] = []  # pages that were not read completely: never PASS
+        for index in range(doc.page_count):
+            reading.start()  # before the page is loaded: MuPDF can already warn about it then
+            page = doc[index]
             r = page.rect
             pages.append(PageInfo(index=page.number, width=float(r.width), height=float(r.height)))
             # Text coordinates are for the unrotated page; this is the visible area in them.
             vr = (r * page.derotation_matrix).normalize() if page.rotation else r
             visible: Box = (vr.x0, vr.y0, vr.x1, vr.y1)
             t = time.perf_counter()
+            if not reading.may_be_read(page):  # it could cost any amount of time to read or draw
+                unread.append(page.number)
+                free_pdf_cache()
+                timings["tokens"] += (time.perf_counter() - t) * 1000
+                continue
             tokens = build_tokens(page)
+            if not reading.complete():
+                unread.append(page.number)
             timings["tokens"] += (time.perf_counter() - t) * 1000
 
             t = time.perf_counter()
@@ -272,7 +284,9 @@ def _verify(source: PdfSource, filename: Optional[str], use_vision: Optional[boo
 
         for f, n in zip(fields, dedupe_names([f.name for f in fields], [not f.label for f in fields])):
             f.name = n
-        verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr)
+        unread = sorted({*unread, *reading.unread_in_tree(doc.page_count)})
+        verdict, risk, summary, safe = decide(fields, findings, unchecked, ocr_errors=ocr_errors, ocr_ran=run_ocr,
+                                              unread_pages=unread)
         # Whatever words stand before these numbers: the file wrote those too, so a label that sounds
         # unimportant is no reason to let one through.
         if borrowed and verdict == Verdict.PASS:

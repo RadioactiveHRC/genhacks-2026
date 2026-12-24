@@ -46,6 +46,7 @@ Detect financial PDFs where the text an AI agent extracts differs from what a hu
    - BLOCK if any field is MISMATCH or HIDDEN (confirmed, any field).
    - REVIEW only if a **decision-critical** field (total/due/balance/net/gross/pay/amount labels, bank account, routing) can't be confirmed. Unconfirmed OCR wobble on minor fields (line items) is listed but doesn't stop the agent.
    - REVIEW also when any number was not compared because the document had used up its OCR (see Layer 2). Never PASS: a document must not pass because it costs too much to check.
+   - REVIEW also when any page could not be read completely; that page's fields are left out of `safe_values`.
    - Searchable scans: an invisible OCR layer over a page image is legitimate. Cents-level or single-digit differences there are REVIEW (OCR noise), never BLOCK. Magnitude changes ($4,200 → $42,000) still BLOCK.
 
 ## Integrations

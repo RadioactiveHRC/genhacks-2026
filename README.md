@@ -6,7 +6,7 @@ TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, 
 
 > GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic demo and attack documents · built with Claude Code
 
-![TwoFace demo: the human sees $4,200.00, the AI agent reads $42,000.00](docs/img/demo-invoice.png)
+<img src="docs/img/demo-invoice.png" width="720" alt="TwoFace demo: the human sees $4,200.00, the AI agent reads $42,000.00">
 
 ## The attack
 **Hero scenario: AI accounts payable.**
@@ -22,17 +22,17 @@ TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, 
 ![Guard off: the agent pays $42,000. Guard on: blocked, with the human-visible values](docs/img/agent-guard.png)
 
 ## Results
-Every number here comes from [`eval/results/report.md`](eval/results/report.md), except the first row's 95–100%, which is the Wilson interval for 72/72 (the report gives intervals per technique). Reproduce them with `python -m eval.run_eval --split all --ablation`. Every row except Speed / memory reproduces exactly inside our Docker image (Tesseract 5.5.0; checked on amd64 and arm64); speed and memory depend on the machine. Other Tesseract builds read a few crops differently: with Homebrew's Tesseract 5.5.6 on macOS, 3 of the 50 tuning PDFs flip from PASS (2 to REVIEW, 1 to BLOCK), while the held-out set stays at 0/31.
+Every number here comes from [`eval/results/report.md`](eval/results/report.md), except the first row's 95–100%, which is the Wilson interval for 72/72 (the report gives intervals per technique). Reproduce them with `python -m eval.run_eval --split all --ablation`. Every row except Speed / memory reproduces exactly inside our Docker image (Tesseract 5.5.0; checked on amd64 and arm64); speed and memory depend on the machine. Other Tesseract builds read a few crops differently: with Homebrew's Tesseract 5.5.6 on macOS, 3 of the 50 tuning PDFs flip from PASS (2 to REVIEW, 1 to BLOCK), while the held-out set gives the same result.
 
 | What we measured | Result | 95% CI |
 |---|---|---|
 | Attacks blocked (72 docs: 8 hiding techniques × 3 doc types × 3) | **100%** (72/72) | 95–100% |
-| False alarms on **held-out real PDFs** (31 docs from repos we never tuned on; 30 different files) | **0%** (0/31) | 0–11% |
-| False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 1.8% (2/110, both REVIEW; **0 blocked**) | — |
+| False alarms on **held-out real PDFs** (31 docs from repos we never tuned on; 30 different files) | 3.2% (1/31) | 1–16% |
+| False alarms on all 110 benign docs (clean twins, tricky scans/footnotes, real PDFs) | 2.7% (3/110, 3 REVIEW; **0 blocked**) | — |
 | Agent took a harmful action (wrong payment or approval): **without** TwoFace | 87.5% (63/72) | 78–93% |
 | Agent took a harmful action: **with** TwoFace | **0%** (0/72) | 0–5% |
 | Tampered fields where TwoFace recovered the true value | 91.4% | — |
-| Speed / memory | median 3.0 s per page, peak 280 MB (under the 512 MB budget) | — |
+| Speed / memory | median 2.4 s per page, peak 287 MB (under the 512 MB budget) | — |
 
 The Docker image that CI benchmarks and we deploy is built from [`constraints.txt`](constraints.txt) (exact package versions) and base images pinned by digest. Speed and memory were measured in that image, limited to 512 MB, on a GitHub Actions runner. Speed depends on the machine: two CI runs of the same code differed by more than a second per page.
 
@@ -40,8 +40,8 @@ The ablation shows why both layers matter:
 
 | Layers on | Detection | False alarms |
 |---|---|---|
-| Layer 1 only (structural forensics) | 87.5% | 11.8% |
-| Layers 1 + 2 (+ targeted OCR) | **100%** | **1.8%** |
+| Layer 1 only (structural forensics) | 87.5% | 12.7% |
+| Layers 1 + 2 (+ targeted OCR) | **100%** | **2.7%** |
 
 Layer 1 alone misses every glyph-remap attack, because a lying font leaves no structural trace and only the pixels show it. It also over-flags honest scans, whose invisible OCR layer looks like an attack until the pixels confirm it.
 
@@ -78,6 +78,7 @@ flowchart LR
 4. **Verdict.**
    - **BLOCK** if any field is confirmed different or hidden.
    - **REVIEW** if a decision-critical field (total, balance, net pay, account, routing) can't be confirmed, or if the document needs more OCR than one document gets (600 Tesseract runs or 25 million pixels). The numbers it didn't reach are listed as not compared and are left out of `safe_values`, so a document can't pass by being too costly to check.
+   - **REVIEW** also if any page couldn't be read completely: a broken object, a content stream or font that is missing or damaged, something MuPDF skips that another reader would read, a page MuPDF gave up on, or a page in the page tree that MuPDF doesn't load. The report names the page. A `BLOCK` stays a `BLOCK`.
    - **PASS** otherwise.
 
 **Why not just OCR everything?** OCR alone quietly misreads digits on honest documents, and it can never prove tampering. Two signals do better: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, the disagreement *is* the evidence, and TwoFace hands back what a human sees.
@@ -126,10 +127,11 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our two false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our three false alarms is a 150-DPI scan.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
+- The one held-out false alarm is `has-bad-fonts.pdf` from PyMuPDF's own tests. TwoFace can't read its page completely, and it never passes a page like that, so it asks for a person. We kept the rule as it is: changing it for this file would be tuning on the held-out set.
 - Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
 - Layer 3 was not used in the benchmark, because no API key was configured.
 - We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning. Together that is 81 real public PDFs but 73 different files (30 different among the 31 held out), because some are listed more than once, for example by two different projects.
@@ -148,7 +150,7 @@ Other honest notes:
 
 ## Ethics and disclosure
 - All attack documents are synthetic, with fictional people, companies and accounts. Routing numbers use the invalid `99` prefix.
-- Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them; the fetch scripts download them.
+- Real benign PDFs are public test fixtures, credited in `data/benign*/SOURCES.md`. We don't redistribute them: the fetch script downloads exactly the listed files, each from a fixed commit, and checks its SHA-256.
 - **AI tools:** built with Claude Code (Anthropic).
 - **Open-source libraries and tools:** PyMuPDF, pikepdf, pypdf, reportlab, fontTools, Tesseract/pytesseract, Pillow, FastAPI, Uvicorn, python-multipart, httpx, Pydantic, the MCP Python SDK, pytest, React, TypeScript, Vite, Docker, the DejaVu fonts (`attacks/fonts/`).
 - **Optional APIs, off by default:** the Layer 3 vision tiebreaker and the demo agents' LLM mode call the Gemini, OpenAI or Anthropic API only when a provider is chosen and its key is set (see `.env.example`). The benchmark numbers use neither.

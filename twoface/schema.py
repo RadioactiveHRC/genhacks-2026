@@ -111,8 +111,8 @@ class Report(BaseModel):
     safe_values: dict[str, str] = Field(
         description="name -> the value the page confirmed: MATCH and MISMATCH fields only (for a "
         "MISMATCH, OCR's reading of what the page shows). A field the page did not confirm is left out, never filled "
-        "with the agent's value: HIDDEN, and every REVIEW field (unread, read without confidence, or "
-        "not compared). Empty when OCR is switched off."
+        "with the agent's value: HIDDEN, every REVIEW field (unread, read without confidence, or "
+        "not compared), and every field on a page that was not read completely. Empty when OCR is switched off."
     )
     layers_used: list[str] = Field(description='e.g. ["layer1", "layer2"].')
     timings_ms: dict[str, float] = Field(default_factory=dict)
