@@ -16,6 +16,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("demo");
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [mock, setMock] = useState(false);
+  const [stored, setStored] = useState(false); // the server has the sample documents' reports ready
   const [source, setSource] = useState<Source | null>(null);
   const [data, setData] = useState<VerifyResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -36,7 +37,7 @@ export default function App() {
 
   useEffect(() => {
     getScenarios().then(setScenarios).catch((e) => setError(e.message));
-    getHealth().then((h) => setMock(h.mock)).catch(() => {});
+    getHealth().then((h) => { setMock(h.mock); setStored(h.stored_demos === true); }).catch(() => {});
   }, []);
 
   // The hero and the tiles can fill the screen, so bring each new answer to the visitor. In an effect,
@@ -127,7 +128,7 @@ export default function App() {
 
               {data && (
                 <>
-                  <VerdictBanner report={data.report} mock={data.mock} />
+                  <VerdictBanner report={data.report} mock={data.mock} stored={stored && source?.kind === "scenario"} />
                   <SplitView data={data} selected={selected} onSelect={setSelected} />
                   <Reveal><FieldDetail field={selectedField} /></Reveal>
                   <Reveal><FieldTable fields={data.report.fields} selected={selected} onSelect={setSelected} /></Reveal>
