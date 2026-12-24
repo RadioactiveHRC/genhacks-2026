@@ -174,6 +174,20 @@ def test_a_number_that_only_the_whole_line_shows_counts_too(monkeypatch):
     assert found.value is None and found.beside == 93.0
 
 
+@pytest.mark.parametrize("ink, beside", [(False, 100.0), (True, 1.0)])
+def test_an_unsure_piece_does_not_excuse_a_number_nobody_can_see(monkeypatch, ink, beside):
+    """Its own place can't be read, and the line read in one go has no number. One piece of the line
+    may be another date (confidence 1): the field stays open, but it is not a minor one. If something
+    is clearly printed in its place, that is no proof of a lie."""
+    doc = pymupdf.open(stream=make.page(lambda c: (make.text(c, "Due date:", 72, H - 100, "visible"),
+                                                   make.text(c, "03/06/2027", 300, H - 100, "invisible"))))
+    cand = find_candidates(build_tokens(doc[0]), doc[0].rect)[0]
+    line = OcrResult(value="03/06/2227", conf=1.0, all_values=["03/06/2227"], whole=OcrResult(text="70772005-"))
+    monkeypatch.setattr(layer2_numeric_ocr, "_ocr_box", lambda *a, **k: line)
+    found = beside_label(doc[0], cand, (120, 80, 420, 104), None, ink=ink)
+    assert (found.value, found.beside) == (None if ink else "03/06/2227", beside)
+
+
 @pytest.mark.parametrize("paper, print_, dust, blank", [
     (255, None, False, True), (255, None, True, True), (215, None, True, True),
     (255, 0, False, False), (255, 205, False, False), (255, 200, True, False), (160, 255, False, False)])

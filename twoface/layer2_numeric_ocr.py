@@ -120,7 +120,7 @@ class OcrResult:
     ink: bool = False               # was anything printed in the crop?
     blank: bool = False             # nothing is printed at the number's own spot, not even in pale gray
     source: str = "crop"            # "crop" | "label" | "reread" | "none"
-    beside: float = 0.0             # how surely the label has another number, if the spot did not show the value
+    beside: float = 0.0             # how surely the label has another number or none, if the spot did not show the value
     png: Optional[bytes] = None     # the crop, for the Layer-3 tiebreaker
     error: bool = False
     skipped: bool = False           # not read, or not read to the end: the document's OCR budget was spent

@@ -31,6 +31,8 @@ def beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Opt
     whole, near = rec.whole or rec, None
     # How surely the label has another number, whether read in one go or piece by piece.
     beside = whole.conf if whole.value and not agrees(whole.value) else 0.0
+    if not whole.value and not ink:
+        beside = 100.0  # nothing in its place and no number on the line: an unsure piece is no excuse
     place = own_place(cand, page)
     if rec.value:
         if place and cand.label_bbox and same_line(cand.label_bbox, cand.token.bbox):
