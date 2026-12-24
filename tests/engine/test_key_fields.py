@@ -72,6 +72,7 @@ def test_a_lower_case_label_inside_a_sentence_is_not_a_key_label(label):
 
 @pytest.mark.parametrize("before, key", [
     ("Total Due:", True), ("Street Studio Total Due", True), ("total due:", True), ("NET PAY", True), ("To\u200btal", True),
+    ("\u0130 Total Due", True),  # a letter that gets longer in lower case
     ("", False), ("Widget, blue", False), ("Ethernet cable:", False), ("the balance falls below", False),
     ("if you pay more than", False)])
 def test_what_an_agent_reads_right_before_a_number_is_its_label_too(before, key):

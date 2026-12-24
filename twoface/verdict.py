@@ -54,7 +54,7 @@ _CRITICAL_LABEL = re.compile(
 # The same words as whole words, for a label in lower case: "net" is not in "ethernet cable", and
 # "payments" is a list and not one amount. Two together are fine ("totaldue", "netpay").
 _KEY_WORD = r"(?:sub)?total|due|balance|net|gross|pay(?:able|ment)?|amount|remit(?:tance)?|deposit|account|acct|routing|aba|iban|owed|sum"
-_KEY_WORDS = re.compile(rf"(?<![a-z])(?:{_KEY_WORD})+(?![a-z])")
+_KEY_WORDS = re.compile(rf"(?<![a-z])(?:{_KEY_WORD})+(?![a-z])", re.I)
 # What Layer 1 finds when text was kept off the page on purpose. Not invisible_text: every word of
 # a searchable scan's OCR layer has it, and an honest scan has line items that OCR cannot read.
 _HIDING = HIDING - {"invisible_text"}
@@ -73,11 +73,11 @@ def is_critical(f: FieldResult) -> bool:
     fields the page did not confirm.
 
     Bank accounts and routing numbers always count. So does any number that the page speaks
-    against: nothing is printed in its place, or another number stands beside its label. Other
-    dates never do. Money counts when its label says total / due / balance / net pay etc., in any
-    case of letters, unless the label is a lower-case piece of a sentence ("the security deposit is
-    $500.00"). A label is what stands beside the number on the page, and also what an agent reads
-    right before it, because the two can differ.
+    against: nothing is printed in its place, or Layer 1 flagged it and its label has another
+    number. Other dates never do. Money counts when its label says total / due / balance / net pay
+    etc., in any case of letters, unless the label is a lower-case piece of a sentence ("the
+    security deposit is $500.00"). A label is what stands beside the number on the page, and also
+    what an agent reads right before it, because the two can differ.
 
     The label comes from the text layer, which whoever made the file wrote, so it cannot make a
     number minor that Layer 1 saw being hidden, and a number Layer 1 flagged that has no label at
@@ -94,12 +94,12 @@ def is_critical(f: FieldResult) -> bool:
     if f.kind != "amount":
         return False
     said = _clean(f._said_before)
-    key = _KEY_WORDS.search(said.lower())
+    key = _KEY_WORDS.search(said)
     if key and (said[key.start()].isupper() or said.endswith(":")):  # and not a piece of a sentence
         return True
     label = _clean(f.label)
     if label[:1].islower():
-        return not f._in_sentence and not _ENDS_MID_SENTENCE.search(label) and bool(_KEY_WORDS.search(label.lower()))
+        return not f._in_sentence and not _ENDS_MID_SENTENCE.search(label) and bool(_KEY_WORDS.search(label))
     return bool(_CRITICAL_LABEL.search(label))
 
 

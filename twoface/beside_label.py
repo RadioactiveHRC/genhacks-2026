@@ -26,23 +26,29 @@ def beside_label(page: "pymupdf.Page", cand: Candidate, region: Box, budget: Opt
     A token on the label's line has a column of its own. The text layer of a scan can lie a third
     of a line too high, and then the token's own crop shows half a line; the label's strip is
     taller. So the number printed in the token's column counts, and not the first one of the row."""
-    rec = layer2._ocr_box(page, region, cand.kind, budget=budget, agrees=layer2._agrees(cand), apart=True)
-    if not rec.value:
-        return None
+    agrees = layer2._agrees(cand)
+    rec = layer2._ocr_box(page, region, cand.kind, budget=budget, agrees=agrees, apart=True)
+    whole, near = rec.whole or rec, None
+    # How surely the label has another number, whether read in one go or piece by piece.
+    beside = whole.conf if whole.value and not agrees(whole.value) else 0.0
     place = own_place(cand, page)
-    if place and cand.label_bbox and same_line(cand.label_bbox, cand.token.bbox):
-        column = _in_column(rec, place, cand.kind)
-        if any(map(layer2._agrees(cand), column)):
-            rec.value, rec.all_values, rec.source = next(filter(layer2._agrees(cand), column)), column, "label"
-            return rec
-    near = _first_number(page, cand, region, rec, budget)
-    if not (place and ink) or layer2._agrees(cand)(near.value or ""):
-        return near
-    # Something is printed at the token's own spot, so another number of the line proves no lie.
-    # It is no agreement either: the field stays open, and is never a minor one (reconcile.py).
-    result = layer2.unclear()
-    result.beside, result.beside_conf = near.value, near.conf
-    return result
+    if rec.value:
+        if place and cand.label_bbox and same_line(cand.label_bbox, cand.token.bbox):
+            column = _in_column(rec, place, cand.kind)
+            if any(map(agrees, column)):
+                rec.value, rec.all_values, rec.source = next(filter(agrees, column)), column, "label"
+                return rec
+        near = _first_number(page, cand, region, rec, budget)
+        if agrees(near.value or ""):
+            return near
+        beside = max(beside, near.conf)
+    if place and ink:
+        # Something is printed at the token's own spot, so another number of the line proves no lie.
+        # It is no agreement either: the field stays open, and is never a minor one (reconcile.py).
+        near = layer2.unclear()
+    if near is not None:
+        near.beside = beside
+    return near
 
 
 def _in_column(rec: layer2.OcrResult, place: Box, kind: str) -> list[str]:

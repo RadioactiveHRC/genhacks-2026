@@ -28,11 +28,10 @@ from .crops import (DPI, SMALL_DPI, crop_boxes, digits_after_mask, display_clip,
                     rotations, widen)
 from .errors import SettingError
 from .fields import Candidate, extract_value, normalize, values_in
-from .printed import BORDER, Word, cut, is_blank, pieces, remove_rules, which_piece
+from .printed import BORDER, INK_FRACTION, Word, cut, is_blank, pieces, remove_rules, which_piece
 from .render import MAX_CROP_PIXELS, render_capped
 from .tokens import Box
 
-INK_FRACTION = 0.015  # dark pixels needed to say "something is printed here"
 
 # What one document may spend on OCR. A document chooses how many numbers it has and how
 # they are drawn, so without a limit a 2 KB upload can keep Tesseract busy for a minute: a
@@ -119,16 +118,16 @@ class OcrResult:
     value: Optional[str] = None     # first well-shaped value of the token's kind
     conf: float = 0.0
     ink: bool = False               # was anything printed in the crop?
-    blank: bool = False             # nothing at all is printed at the number's own spot, not even in pale gray
+    blank: bool = False             # nothing is printed at the number's own spot, not even in pale gray
     source: str = "crop"            # "crop" | "label" | "reread" | "none"
-    beside: Optional[str] = None    # another number of the label's line, when this one could not be read
-    beside_conf: float = 0.0
+    beside: float = 0.0             # how surely the label has another number, if the spot did not show the value
     png: Optional[bytes] = None     # the crop, for the Layer-3 tiebreaker
     error: bool = False
     skipped: bool = False           # not read, or not read to the end: the document's OCR budget was spent
     all_values: list[str] = field(default_factory=list)  # every value seen in the crop
     alt_values: list[str] = field(default_factory=list)  # values seen by re-reads (for agreement)
     # When several separate things are printed in the crop: the values in each and its confidence, left to right.
+    whole: Optional["OcrResult"] = None  # the same crop read in one go, if it was read in pieces
     pieces: list[tuple[list[str], float]] = field(default_factory=list)
     # Every word as (number of its piece, x0, x1, text): pixels of the picture, then points of the page.
     places: list[tuple[int, float, float, str]] = field(default_factory=list)
@@ -284,7 +283,7 @@ def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI, psm: Opt
     separately apart (OcrResult.pieces)."""
     clip = display_clip(page, box)
     if clip is None:
-        return OcrResult(source="none")
+        return OcrResult(source="none", blank=True)
     img, ink = _prepare(page, clip, dpi, binarize, rotate)
     # A blank crop (no ink) can't hide a value, so don't spend fallback calls on it.
     text, conf, words = _tesseract(img, kind, fallbacks=ink, psm=psm, budget=budget)
@@ -294,7 +293,8 @@ def _ocr_box(page: "pymupdf.Page", box: Box, kind: str, dpi: int = DPI, psm: Opt
     if words and (apart or (agrees and any(map(agrees, values)))):
         found = pieces(img)
         if len(found) > 1:
-            result = _read_pieces(img, kind, conf, words, found, budget, agrees)
+            whole, result = result, _read_pieces(img, kind, conf, words, found, budget, agrees)
+            result.whole = whole
         points = clip.width / (img.width - 2 * BORDER)
         result.places = [(i, clip.x0 + (a - BORDER) * points, clip.x0 + (b - BORDER) * points, said)
                          for i, a, b, said in result.places]

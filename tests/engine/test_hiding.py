@@ -1,17 +1,23 @@
-"""Ways to hide a number that Layer 1 has no finding for, or had none. Above an honest invoice the
-file has a "Total Due:" too small to count as a label, and the attacker's amount and account."""
+"""Numbers that an agent reads and the page does not show. Above an honest invoice the file has a
+second "Total Due:" in tiny print, with the attacker's amount and account."""
 import io
 
+import pymupdf
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from reportlab.lib.colors import Color, white
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 import place_pdfs as make
-from twoface import verify_pdf
+from twoface import layer2_numeric_ocr, verify_pdf
+from twoface.beside_label import beside_label
+from twoface.fields import find_candidates
 from twoface.layer1_structural import techniques_for
+from twoface.layer2_numeric_ocr import OcrResult
+from twoface.printed import is_blank
 from twoface.schema import Finding, Verdict
+from twoface.tokens import build_tokens
 
 H = make.H
 
@@ -117,7 +123,7 @@ def test_a_number_hidden_in_pieces_is_seen(paint):
 
 @pytest.mark.parametrize("paint", [clip_only, clip_only_and_specks, clipped_by_a_hole, under_a_thick_line, under_a_shading])
 def test_a_number_whose_place_is_blank_never_passes(paint):
-    """No finding names these tricks, and none has to: agents read the number, and nothing is there."""
+    """Agents read the number, and nothing is printed there. How that was done does not matter."""
     report = verify_pdf(invoice(paint).replace(b"990055501234", b"see page two"))  # an account always counts
     assert report.verdict == Verdict.REVIEW, report.summary
     assert "$9,300.00" in report.summary and "$9,300.00" not in report.safe_values.values()
@@ -141,6 +147,43 @@ def test_a_number_over_something_unreadable_does_not_pass_because_of_its_label(l
     report = verify_pdf(make.page(draw))
     assert report.verdict != Verdict.PASS, report.summary
     assert "$9,300.00" not in report.safe_values.values()
+
+
+def test_a_near_miss_beside_the_label_is_no_excuse():
+    """The scan says "Rent: waived", then two other numbers. The first is one digit away from the
+    text's, which on a scan is often OCR noise, but it stands in another place."""
+    def draw(c):
+        c.drawImage(ImageReader(Image.new("L", (8, 8), 255)), 0, 0, width=612, height=H)
+        for x, printed, said in ((60, "Rent:", "Rent:"), (240, "waived", "7788123"), (292, "7788128", "7788128"),
+                                 (346, "99123456789", "99123456789")):
+            make.picture(c, printed, x, H - 300, size=11)
+            make.text(c, said, x, H - 300, size=11)
+    report = verify_pdf(make.page(draw))
+    assert report.verdict != Verdict.PASS, report.summary
+    assert "7788123" not in report.safe_values.values()
+
+
+def test_a_number_that_only_the_whole_line_shows_counts_too(monkeypatch):
+    """Read piece by piece, a number can get lost that Tesseract saw in the whole line."""
+    doc = pymupdf.open(stream=make.page(lambda c: (make.text(c, "Rent:", 72, H - 100, "visible"),
+                                                   make.text(c, "$9,300.00", 300, H - 100, "visible"))))
+    cand = find_candidates(build_tokens(doc[0]), doc[0].rect)[0]
+    whole = OcrResult(value="$800.00", conf=93.0, all_values=["$800.00"])
+    monkeypatch.setattr(layer2_numeric_ocr, "_ocr_box", lambda *a, **k: OcrResult(whole=whole))
+    found = beside_label(doc[0], cand, (100, 80, 360, 104), None, ink=True)
+    assert found.value is None and found.beside == 93.0
+
+
+@pytest.mark.parametrize("paper, print_, dust, blank", [
+    (255, None, False, True), (255, None, True, True), (215, None, True, True),
+    (255, 0, False, False), (255, 205, False, False), (255, 200, True, False), (160, 255, False, False)])
+def test_dust_is_no_print_and_pale_text_is(paper, print_, dust, blank):
+    img = Image.new("L", (240, 80), paper)
+    if print_ is not None:
+        ImageDraw.Draw(img).text((30, 25), "$9,300.00", fill=print_, font_size=26)
+    if dust:
+        ImageDraw.Draw(img).ellipse((180, 40, 183, 43), fill=0)
+    assert is_blank(img) is blank
 
 
 @pytest.mark.parametrize("scanned", [True, False])

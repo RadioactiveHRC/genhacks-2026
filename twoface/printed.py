@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageOps
 RULE_MEAN = 80        # a pixel column/row this dark on average is a table rule, not a digit
 BORDER = 20           # blank pixels put around every picture that Tesseract gets
 FAINT = 40            # gray levels between paper and print; with less, nothing is printed there
+INK_FRACTION = 0.015  # dark pixels needed to say "something is printed here"
 
 # A blank gap wider than this many digit heights separates two numbers. Inside one number the
 # widest gap we have seen is 0.72 (a letter-spaced invoice number), on 4,940 confirmed numbers
@@ -37,9 +38,11 @@ class Word(NamedTuple):
 
 
 def is_blank(img: Image.Image) -> bool:
-    """True if nothing is printed in a crop, not even in pale gray. `img` has its BORDER."""
-    darkest, lightest = img.crop((BORDER, BORDER, img.width - BORDER, img.height - BORDER)).getextrema()
-    return lightest - darkest < FAINT
+    """True if nothing is printed in a crop, not even in pale gray: dust is no print. `img` has its BORDER."""
+    levels = img.crop((BORDER, BORDER, img.width - BORDER, img.height - BORDER)).histogram()
+    paper = levels.index(max(levels))
+    printed = sum(levels[:max(0, paper - FAINT + 1)]) + sum(levels[paper + FAINT:])
+    return printed <= INK_FRACTION * sum(levels)
 
 
 def remove_rules(img: Image.Image) -> Image.Image:
