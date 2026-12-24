@@ -25,7 +25,7 @@ def mode(request, monkeypatch):
 
 @pytest.fixture()
 def client(mode):
-    api._verify_cache.clear(); api._agent_cache.clear(); api._pdf_cache.clear()
+    api._verify_cache.clear(); api._agent_cache.clear(); api._assets_cache.clear()
     with TestClient(api.app, raise_server_exceptions=False) as started:
         yield started
 

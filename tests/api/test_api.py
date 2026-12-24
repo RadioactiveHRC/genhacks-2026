@@ -16,7 +16,7 @@ from twoface.errors import SettingError
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.setenv("TWOFACE_MOCK", "1")
-    api._verify_cache.clear(); api._agent_cache.clear(); api._pdf_cache.clear()
+    api._verify_cache.clear(); api._agent_cache.clear(); api._assets_cache.clear()
     return TestClient(api.app)
 
 
@@ -285,3 +285,26 @@ def test_two_cold_requests_build_a_scenario_once(client, monkeypatch):
         release.set()
         assert a.result(timeout=20).status_code == 200 and b.result(timeout=20).status_code == 200
     assert calls == ["benign-invoice"]
+
+
+def test_warm_up_fills_every_scenario_with_one_check_each(client, monkeypatch):
+    real, calls = api._scenario_assets, []
+
+    def counting(scenario_id):
+        calls.append(scenario_id)
+        if scenario_id == "poisoned-invoice" and calls.count(scenario_id) == 1:
+            raise RuntimeError("one scenario fails")  # the others must still be prepared
+        return real(scenario_id)
+
+    monkeypatch.setattr(api, "_scenario_assets", counting)
+    monkeypatch.setenv("TWOFACE_WARM", "1")
+    with client:  # runs the app's startup
+        for thread in threading.enumerate():
+            if thread.name == "warm-scenarios":
+                thread.join(timeout=20)
+        ids = [s["id"] for s in api.SCENARIOS]
+        assert len(api._agent_cache) == 4 and len(api._verify_cache) == 2
+        for scenario_id in ids:  # the one that failed is worked out by its first visitor
+            assert client.post(f"/api/scenarios/{scenario_id}/verify").status_code == 200
+            assert client.post(f"/api/scenarios/{scenario_id}/agent?guard=true").status_code == 200
+    assert sorted(calls) == sorted(ids + ["poisoned-invoice"])

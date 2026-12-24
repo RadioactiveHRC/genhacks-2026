@@ -56,4 +56,6 @@ ENV MALLOC_MMAP_THRESHOLD_=1048576
 # gigabytes, or hold the server for over a minute. Off unless set: the tests patch names
 # inside twoface.api, and a patch cannot reach a child process.
 ENV TWOFACE_SANDBOX=1
+# Work out the three demo scenarios at startup, not at the first visitor's click.
+ENV TWOFACE_WARM=1
 CMD sh -c "uvicorn twoface.api:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"
