@@ -5,12 +5,13 @@ Everything here is geometry, in the coordinates of the page as it is displayed.
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 import pymupdf
 
 from .fields import Candidate, _same_line as same_line
-from .tokens import Box, Token
+from .tokens import RAW_FLAGS, Box, Token
 
 DPI = 400
 SMALL_DPI = 600       # for text under ~9 pt tall
@@ -85,6 +86,25 @@ def label_region(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:
         return None  # a rotated label: "to the right" is not well defined
     cy, h = (y0 + y1) / 2, (y1 - y0) * 1.6
     return (x1 + 2, cy - h / 2, x1 + 262, cy + h / 2)
+
+
+def digits_after_mask(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:
+    """The part of a masked number ("****-****-6097") that can be read. Tesseract makes letters and
+    digits of the asterisks and dots in front of it, and then gets the digits wrong too. Only for masks
+    of several groups or with more than four digits; a short "****8780" is read with its mask."""
+    grouped = len(re.findall(r"[*xX•]+", cand.token.agent_text)) > 1
+    if not (cand.masked and (grouped or cand.masked > 4)) or is_vertical(disp(page, cand.token.bbox), cand.token.agent_text):
+        return None
+    x0, y0, x1, y1 = cand.token.bbox
+    words = page.get_text("rawdict", clip=(x0 - 1, y0 - 1, x1 + 1, y1 + 1), flags=RAW_FLAGS)
+    boxes = [c["bbox"] for block in words["blocks"] for line in block.get("lines", ())
+             for span in line["spans"] for c in span["chars"] if c["c"].isdigit()]
+    digits = sorted(b for b in boxes if x0 <= (b[0] + b[2]) / 2 <= x1 and y0 <= (b[1] + b[3]) / 2 <= y1)[-cand.masked:]
+    if len(digits) < cand.masked:
+        return None
+    a0, b0, a1, b1 = disp(page, (digits[0][0], y0, digits[-1][2], y1))
+    _, top, right, bottom = pad((a0, b0, a1, b1))
+    return (a0 - 0.05 * (b1 - b0), top, right, bottom)
 
 
 def own_place(cand: Candidate, page: "pymupdf.Page") -> Optional[Box]:

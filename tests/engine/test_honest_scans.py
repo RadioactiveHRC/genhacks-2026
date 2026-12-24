@@ -1,8 +1,10 @@
 """Honest pages that a check for a trick once held back. All of them are pages people really send."""
 import pymupdf
+import pytest
 
 import place_pdfs as make
 from twoface import verify_pdf
+from twoface.fields import classify
 from twoface.schema import Verdict
 
 
@@ -40,3 +42,20 @@ def test_a_table_whose_text_layer_lies_too_high_is_not_blocked():
     head = [(50, "Description"), (158, "Current"), (242, "YTD"), (311, "Prior")]
     table = [[(50, label)] + [right(192 + 70 * i, n) for i, n in enumerate(numbers)] for label, *numbers in rows]
     assert verify_pdf(make.scan([head] + table, up=4)).verdict != Verdict.BLOCK
+
+
+# --- masked numbers ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("mask", ["XXX-XX-6097", "***-**-6097", "xxx-xx-6097", "XXX XX 6097"])
+def test_a_masked_social_security_number_is_not_an_account(mask):
+    assert classify(mask, "SSN") is None
+    assert classify(mask, "Account Number") == "account"
+    assert classify("****6097", "SSN") == classify("XXXX-XXXX-6097", "") == "account"
+
+
+@pytest.mark.parametrize("mask", ["****-****-****-6097", "XXXX-XXXX-XXXX-6097", "*****04993", "xxxxx04993", "XXXXX7704993"])
+@pytest.mark.parametrize("font, size", [("helv", 8), ("tiro", 11), ("cour", 9)])
+def test_the_digits_after_a_mask_are_read_by_themselves(mask, font, size):
+    """Tesseract makes letters and digits of the asterisks, and with them gets the real digits wrong."""
+    report = passes(printed(f"Account Number:|{mask}", "Ending Balance|$4,200.00", "Date|11/02/2026", font=font, size=size))
+    assert [f.agent_reads for f in report.fields if f.kind == "account"] == [mask]

@@ -24,7 +24,7 @@ import pymupdf
 Box = tuple[float, float, float, float]
 
 # Words from the "raw" pass must not be clipped to the page.
-_RAW_FLAGS = (pymupdf.TEXTFLAGS_WORDS | pymupdf.TEXT_IGNORE_ACTUALTEXT) & ~pymupdf.TEXT_MEDIABOX_CLIP
+RAW_FLAGS = (pymupdf.TEXTFLAGS_WORDS | pymupdf.TEXT_IGNORE_ACTUALTEXT) & ~pymupdf.TEXT_MEDIABOX_CLIP
 
 _NUMERIC_TAIL = re.compile(r"^[\d.,()\-]+$")
 # A whole amount, or a run of digits long enough to be an account number.
@@ -174,7 +174,7 @@ def build_tokens(page: "pymupdf.Page") -> list[Token]:
     """Return the page's tokens in reading order (raw order is the superset)."""
     default = _merge_split_money(_read_words(page, pymupdf.TEXTFLAGS_WORDS))
     # INFINITE_RECT: without it PyMuPDF still clips off-page text away.
-    raw = _merge_split_money(_read_words(page, _RAW_FLAGS, pymupdf.INFINITE_RECT()))
+    raw = _merge_split_money(_read_words(page, RAW_FLAGS, pymupdf.INFINITE_RECT()))
 
     # Pass 1: same place, one-to-one (prefer identical strings).
     match: dict[int, list[int]] = {}   # raw index -> default indices

@@ -24,7 +24,7 @@ from typing import Callable, Optional
 import pymupdf
 from PIL import Image, ImageOps
 
-from .crops import (DPI, SMALL_DPI, crop_boxes, display_clip, dpi_for, label_region, line_height,
+from .crops import (DPI, SMALL_DPI, crop_boxes, digits_after_mask, display_clip, dpi_for, label_region, line_height,
                     rotations, widen)
 from .errors import SettingError
 from .fields import Candidate, extract_value, normalize, values_in
@@ -381,6 +381,13 @@ def reread(page: "pymupdf.Page", cand: Candidate, first: OcrResult, budget: Opti
     rots = rotations(page, cand)
     alts: list[str] = []
     try:
+        shown = digits_after_mask(cand, page)
+        if shown:
+            res = _ocr_box(page, shown, cand.kind, SMALL_DPI, budget=budget)
+            if res.value and _agrees(cand)(res.value):
+                res.source = "reread"
+                return res
+            alts.extend(res.all_values)
         for box in crop_boxes(cand, page):
             vertical = rots != (0,)
             # The text layer may be offset from the ink: also look a little further

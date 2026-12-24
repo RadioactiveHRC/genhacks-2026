@@ -46,6 +46,9 @@ _ACCOUNT_RE = re.compile(r"^\d{6,17}$")
 # One or more mask groups ("**", "XXXX-XXXX-"), then the digits that are left to read.
 # Every group but the last must end in a separator: "(?:x{2,})+" would take forever on a long run of x.
 _MASKED_RE = re.compile(r"^(?:[*xX•]{2,}[\s-])*[*xX•]{2,}[\s-]?(\d{2,17})$")
+# A Social Security number with its first five digits masked: on most US pay stubs, W-2s and 1099s,
+# and nothing that money is sent to.
+_SSN_RE = re.compile(r"^[*xX•]{3}[\s-][*xX•]{2}[\s-]\d{2,4}$")
 _ROUTING_HINT = re.compile(r"routing|aba|rtn", re.I)
 _ACCOUNT_HINT = re.compile(r"account|acct|a/c|iban|deposit|beneficiary|payee|bank|routing|aba", re.I)
 _NUMBER_HINT = re.compile(r"invoice\s*(no|num|#)|order|po\b|p\.o|reference|ref\b|ticket|case", re.I)
@@ -62,7 +65,7 @@ def classify(text: str, label: str = "") -> Optional[str]:
     if _AMOUNT_RE.match(t):
         return "amount"
     if _MASKED_RE.match(t):
-        return "account"
+        return None if _SSN_RE.match(t) and not _ACCOUNT_HINT.search(label) else "account"
     if _ACCOUNT_RE.match(t):
         if len(t) == 9 and _ROUTING_HINT.search(label):
             return "routing"
