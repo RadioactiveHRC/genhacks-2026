@@ -4,7 +4,7 @@
 >
 > Before you paste: pick the track **AI, Agentic Systems, Cybersecurity, and Dev Tools**.
 
-**Live demo:** https://twoface.deployxa.online
+**Live demo:** https://twoface.deployxa.online (the three samples show results our engine stored when the site was built; a PDF you upload is checked live, which takes about half a minute on the small free server)
 
 ## Inspiration
 AI agents now pay invoices, check pay stubs and underwrite loans by reading PDFs. They read the **text layer**. Humans read the **rendered page**. Those can be made to disagree: white text, invisible render mode, a shape drawn over a number, or a font that draws a "2" for the character "9". A human approves the invoice they see; the agent pays the one it reads.

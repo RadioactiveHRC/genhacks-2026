@@ -1,6 +1,6 @@
 # Demo video script (target 2:50; the limit is 3:00)
 
-The hackathon page asks for a video of up to 3 minutes on YouTube or Vimeo, with embedding turned on, that shows the project working. So use the live site (or the Docker image on localhost, if the site is not up yet), not slides, for the middle 1:20. Presentation is 25% of the score.
+The hackathon page asks for a video of up to 3 minutes on YouTube or Vimeo, with embedding turned on, that shows the project working. So use the live site, <https://twoface.deployxa.online>, not slides, for the middle 1:20. If it is down, use the Docker image on localhost. Presentation is 25% of the score.
 
 Every benchmark number below is from `eval/results/report.md`.
 
@@ -19,6 +19,9 @@ Every benchmark number below is from `eval/results/report.md`.
 The voice-over is about 170 words. That leaves room to pause while the demo runs.
 
 ## Recording checklist
+- Open `https://twoface.deployxa.online/api/health` first. It must say `"stored_demos":true`: an older build takes up to 75 s for each demo click
+- Use the sample buttons for the demo rows. They answered in under 4 s on Dec 24. An upload takes about half a minute there, so don't upload on camera
+- Never show the old address, `genhacks-2026.deployxa.online`. It can run an older build
 - 1080p, mic test, browser zoom 125%, bookmarks bar hidden, notifications off
 - Record each row as its own clip, then trim
 - The 0:15 shot: `python -c "import pymupdf; print(pymupdf.open('samples/poisoned-invoice.pdf')[0].get_text())"` prints the text layer, with $42,000.00 in it
