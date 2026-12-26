@@ -33,7 +33,7 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
     return await check(await fetch(input, init));
   } catch (e) {
     if (e instanceof ApiError) throw e;
-    throw new ApiError(0, "Cannot reach the TwoFace server. Is the API running on port 8000?");
+    throw new ApiError(0, "Cannot reach the TwoFace server. Try again in a few seconds.");
   }
 }
 

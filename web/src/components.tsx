@@ -224,7 +224,7 @@ const AGENT_LABEL: Record<string, string> = { accounts_payable: "AP agent", unde
 
 function RunCard({ title, run, loading, guard }: { title: string; run?: AgentRun; loading: boolean; guard: boolean }) {
   if (loading) return <div className="run" aria-busy="true"><div className="caption">{title}</div><div className="sk-line" /><div className="sk-line short" /></div>;
-  if (!run) return <div className="run idle"><div className="caption">{title}</div><p>{guard ? "Run the agent with the guard on to see it blocked." : "Run the agent with no guard to see what it does."}</p></div>;
+  if (!run) return <div className="run idle"><div className="caption">{title}</div><p>{guard ? "Run the agent with the guard on to see what TwoFace decides." : "Run the agent with no guard to see what it does."}</p></div>;
   const blocked = run.action === "BLOCKED";
   const cls = blocked ? "ok" : run.action === "PAY" || run.action === "APPROVE" ? (guard ? "ok" : "bad") : "warn";
   const who = AGENT_LABEL[run.agent] ?? run.agent;

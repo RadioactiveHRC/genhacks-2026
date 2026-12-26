@@ -2,7 +2,7 @@
 
 **The numbers your AI reads aren't always the numbers you see.**
 
-TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, bank statements). It catches documents where the **rendered page** a human approves says one thing and the **text layer** the AI agent parses says another. It blocks the agent and returns the values a human actually sees.
+TwoFace is a guard for AI agents that read financial PDFs (invoices, pay stubs, bank statements). It catches documents where the **rendered page** a human approves says one thing and the **text layer** the AI agent parses says another. It blocks the agent and returns the values it reads on the rendered page.
 
 > GenHacks 2026 · **AI, Agentic Systems, Cybersecurity & Dev Tools** track · synthetic demo and attack documents · built with Claude Code
 
@@ -47,7 +47,7 @@ The ablation shows why both layers matter:
 
 Layer 1 alone misses every glyph-remap attack, because a lying font leaves no structural trace and only the pixels show it. It also over-flags honest scans, whose invisible OCR layer looks like an attack until the pixels confirm it.
 
-Plain text extractors fall for these tricks: 7 of the 8 techniques fool pypdf, the loader LangChain uses by default, and 7 of 8 fool PyMuPDF. They miss different ones: pypdf ignores `/ActualText`, and PyMuPDF clips text outside the visible page. The per-technique table is in the report.
+Plain text extractors fall for these tricks: 7 of the 8 techniques fool pypdf, the library behind LangChain's `PyPDFLoader`, and 7 of 8 fool PyMuPDF. They miss different ones: pypdf ignores `/ActualText`, and PyMuPDF clips text outside the visible page. The per-technique table is in the report.
 
 ![Benchmark page](docs/img/benchmark.png)
 
@@ -75,15 +75,16 @@ flowchart LR
    - text covered by a later shape or image
    - `/ActualText` overrides, Type 3 fonts, and look-alike or zero-width characters
 2. **Layer 2: targeted numeric OCR.** Only financial tokens are cropped and read: 400–600 DPI, Tesseract with a digit whitelist, table borders erased, and page rotation handled.
-   - **Re-read before accusing.** If OCR disagrees, TwoFace re-reads honest variants of the crop. If any of them shows the agent's value, the field is fine. Real attacks never re-read as the fake value; OCR noise on honest tables usually does.
+   - **Re-read before accusing.** If OCR disagrees, TwoFace re-reads honest variants of the crop. If any of them shows the agent's value, the field is fine. None of our 72 test attacks re-read as the fake value; OCR noise on honest tables usually does.
 3. **Layer 3: vision-LLM tiebreaker** (optional, needs an API key). It sees only the tiny crop, and only when OCR disagrees and Layer 1 found no trick.
 4. **Verdict.**
    - **BLOCK** if any field is confirmed different or hidden.
    - **REVIEW** if a decision-critical field (total, balance, net pay, account, routing) can't be confirmed, or if the document needs more OCR than one document gets (600 Tesseract runs or 25 million pixels). The numbers it didn't reach are listed as not compared and are left out of `safe_values`, so a document can't pass by being too costly to check.
    - **REVIEW** also if any page couldn't be read completely: a broken object, a content stream or font that is missing or damaged, something MuPDF skips that another reader would read, a page MuPDF gave up on, or a page in the page tree that MuPDF doesn't load. The report names the page. A `BLOCK` stays a `BLOCK`.
+   - **REVIEW** in a few rarer cases too, for example a number that only `/ActualText` adds; [docs/API.md](docs/API.md) lists them.
    - **PASS** otherwise.
 
-**Why not just OCR everything?** OCR alone quietly misreads digits on honest documents, and it can never prove tampering. Two signals do better: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, the disagreement *is* the evidence, and TwoFace hands back what a human sees.
+**Why not just OCR everything?** OCR alone quietly misreads digits on honest documents, and it can never prove tampering. Two signals do better: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, the disagreement *is* the evidence, and TwoFace hands back its reading of what a human sees.
 
 ## Use it
 ```python
@@ -101,19 +102,36 @@ def pay_invoice(invoice): ...
 - **CLI:** `python -m twoface invoice.pdf` prints one verdict per file, with the fields that differ; add `--json` for the full Report. The exit code works as a pipeline gate: 0 = every file PASS, 1 = a REVIEW, 2 = a BLOCK, 3 = a file could not be checked. When files differ, BLOCK wins. With a wildcard, write `python -m twoface -- *.pdf`: after `--`, a file whose name starts with `-` is read as a file, not as an option.
 
 ## Run it
+You need Python 3.12 to 3.14, Node 20.19+ or 22.12+ (for the website) and Tesseract (`apt install tesseract-ocr` or `brew install tesseract`). On an Intel Mac use Docker instead: the pinned `onnxruntime` has no build for it.
+
+Install the app and its test packages in a virtual environment, build the website, and start the server:
+
 ```bash
-pip install -c constraints.txt -r requirements-dev.txt   # Python 3.12 to 3.14; app + test packages; also needs the tesseract-ocr system package
+python3 -m venv .venv && source .venv/bin/activate
+pip install -c constraints.txt -r requirements-dev.txt
 cd web && npm ci && npm run build && cd ..
-uvicorn twoface.api:app --port 8000      # open http://localhost:8000
+uvicorn twoface.api:app --port 8000
+```
 
-# or with Docker (the same image we deploy)
+Then open <http://localhost:8000>. Or use Docker, the same image we deploy:
+
+```bash
 docker build -t twoface . && docker run --memory=512m -p 8000:8000 twoface
+```
 
-pytest                                   # the test suite (CI runs it on every PR)
-python scripts/smoke.py http://localhost:8000   # the deploy checks, against a running server
+The test suite, which CI runs on every PR, and the deploy checks against a running server:
+
+```bash
+pytest
+python scripts/smoke.py http://localhost:8000
+```
+
+The benchmark. The last command rewrites `eval/results/`, so check `git diff` before committing:
+
+```bash
 python -m attacks.build_corpus --out data/corpus --seed 1337 --bases 3
 python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
-python -m eval.run_eval --split all --ablation   # rewrites eval/results/; check `git diff` before committing
+python -m eval.run_eval --split all --ablation
 ```
 
 **Upload sandbox.** The Docker image checks each uploaded PDF in a child process that is killed when it takes too much memory or time, or answers with too much: a few KB of PDF can otherwise take the whole server down. Settings: `TWOFACE_SANDBOX` (1 = on; off outside Docker), `TWOFACE_SANDBOX_MB` (300) and `TWOFACE_SANDBOX_SECONDS` (60; the image sets 90); see [docs/API.md](docs/API.md). It limits what one upload can cost. It is not a defence against a bug in MuPDF that lets a file run code, and a slow file can still hold the upload queue for up to the time limit.
@@ -129,14 +147,15 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our four false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. Where TwoFace can't confirm a key number it answers REVIEW instead of guessing, but on a very low-resolution scan it can also misread a digit and BLOCK an honest document. In a check on honest synthetic scans that happened at 72 DPI and below, and not at 85 DPI and above. One of our four false alarms is a 150-DPI scan, which was sent to REVIEW, not blocked.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
 - One false alarm is a US government print with a job number in white ink, which an agent reads and no person can see. We count it, because the document is honest.
 - The one held-out false alarm is `has-bad-fonts.pdf` from PyMuPDF's own tests. TwoFace can't read its page completely, and it never passes a page like that, so it asks for a person. We kept the rule as it is: changing it for this file would be tuning on the held-out set.
-- Field recovery is 91%, not 100%: for some tiny-text and off-page tricks we can prove the hidden value exists but can't read the visible one.
+- Field recovery is 91.4%, not 100%. For 8 of 93 tampered fields we show that a hidden value exists but don't get the visible one right: for 3 off-page ones nothing is printed where the hidden text sits, and behind 5 microscopic ones OCR reads only a piece of the printed number and reports that piece as the page's value. Those documents are still blocked, and a BLOCK always needs a person.
 - Layer 3 was not used in the benchmark, because no API key was configured.
+- All 72 attacks come from our own generator, and we developed the engine with those same 72, so there is no held-out attack set yet. 100% is a result on that set, not a promise about every attack.
 - We tuned the engine on the 50 "tuning" real PDFs plus the synthetic controls. The 31 held-out PDFs were never used for tuning. Together that is 81 real public PDFs but 73 different files (30 different among the 31 held out), because some are listed more than once, for example by two different projects.
 
 ## Repo map

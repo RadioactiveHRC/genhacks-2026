@@ -10,7 +10,7 @@
 - [ ] Every teammate added to the project on Devpost
 - [ ] Every library, API and AI tool listed in the project description (the rules require it; copy the "Built with" section)
 - [ ] Project started after Nov 1, 2026 (first commit Dec 8, 2026)
-- [ ] Optional: opt in to **Best Use of Deployxa** when submitting, and add the live URL. The page asks for the opt-in only from projects deployed on Deployxa, so this waits for the deploy. It gave no prize details yet when we read it (Dec 21)
+- [ ] Optional: opt in to **Best Use of Deployxa** when submitting, and add the live URL, <https://twoface.deployxa.online>. The page asks for the opt-in only from projects deployed on Deployxa, and ours is. It gave no prize details yet when we read it (Dec 21)
 
 ## Judging (25% each, from the hackathon page)
 | Criterion | What the judges ask | Evidence we show | Status |
@@ -18,12 +18,13 @@
 | Impact | Does it solve a real problem for the track's area? | $4,200 vs $42,000 demo; harmful agent actions 87.5% to 0% | ready |
 | Technical execution | Does it work, and how much did the team build? | 3-layer engine, benchmark with confidence intervals, pytest and a 512 MB Docker check in CI, CLI, API, MCP tool and decorator | ready |
 | Creativity | How original is the idea or the approach? | The gap between what a human sees and what an agent reads, used as the security check | ready |
-| Presentation | Do the video and the project page show clearly what it does and how? | Video, README screenshots, live demo URL | video and live URL open |
+| Presentation | Do the video and the project page show clearly what it does and how? | Video, README screenshots, live demo URL | video open |
 
 ## Still open
-- [ ] Connect Deployxa to `main` (a person signs in). Then run `python scripts/smoke.py <live URL> --burst --hostile` and add the URL to the README and the project page. The 512 MB limit is already tested in CI on every PR
+- [x] Live on Deployxa at <https://twoface.deployxa.online>, with the URL in the README and the project page. Checked on Dec 24 with `scripts/smoke.py`: 40 of 47 passed and every verdict was right (details in `docs/HANDOFF.md`)
+- [ ] Just before submitting, open the live URL in a private window, click all three samples, and check that `/api/health` says `"stored_demos":true`
 - [ ] Record the video, upload it with embedding on, and paste the link
 - [ ] Check every number on the project page and in the video against `eval/results/report.md` once more before submitting
-- [ ] Merge or close every open PR. Merge only green ones: `main` is what Deployxa ships
+- [ ] Merge or close every open PR. Merge only green ones, and check the live URL again after each merge: a push to `main` can start a new deploy
 - [ ] Baselines (PhantomLint, Seenline): not run yet
 - [x] README benchmark table matches `eval/results/report.md` (checked Dec 24, and by a test on every PR)

@@ -4,13 +4,13 @@
 >
 > Before you paste: pick the track **AI, Agentic Systems, Cybersecurity, and Dev Tools**.
 
-**Live demo:** https://twoface.deployxa.online
+**Live demo:** https://twoface.deployxa.online (the three samples show results our engine stored when the site was built; a PDF you upload is checked live, and our one-page samples take about half a minute that way on the small free server)
 
 ## Inspiration
 AI agents now pay invoices, check pay stubs and underwrite loans by reading PDFs. They read the **text layer**. Humans read the **rendered page**. Those can be made to disagree: white text, invisible render mode, a shape drawn over a number, or a font that draws a "2" for the character "9". A human approves the invoice they see; the agent pays the one it reads.
 
 ## What it does
-TwoFace checks a financial PDF before an agent acts on it. For the amounts, account and routing numbers and dates it recognises, it compares **what the agent reads** with **what a human sees**. It returns PASS, REVIEW or BLOCK and draws a box on the page where the trick is. For most tampered fields (91% in our tests) it also shows the value a human sees.
+TwoFace checks a financial PDF before an agent acts on it. For the amounts, account and routing numbers and dates it recognises, it compares **what the agent reads** with **what a human sees**. It returns PASS, REVIEW or BLOCK and draws a box on the page where the trick is. For most tampered fields (91.4% in our tests) it also shows the value a human sees.
 
 On our benchmark of 182 documents:
 - Blocks **100%** of 72 attacks (72 of 72). We generated the attacks ourselves: 8 hiding techniques across invoices, pay stubs and bank statements.
@@ -40,7 +40,7 @@ Defending agents means checking the gap between machine and human views, not jus
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace answers REVIEW instead of guessing. One of our four false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. Where TwoFace can't confirm a key number it answers REVIEW instead of guessing, but on a very low-resolution scan it can also misread a digit and BLOCK an honest document. In a check on honest synthetic scans that happened at 72 DPI and below, and not at 85 DPI and above. One of our four false alarms is a 150-DPI scan, which was sent to REVIEW, not blocked.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 All 72 attacks are synthetic and come from our own generator, and we developed the engine with those same 72, so there is no held-out attack set yet. 100% is a result on that set, not a promise about every attack. The optional vision layer was off for every number on this page.

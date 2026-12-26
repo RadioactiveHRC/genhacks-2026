@@ -68,3 +68,9 @@ def test_headline_numbers_stated(summary, name):
     missing = [w for w in want if w not in text]
     assert not missing, (f"docs/devpost/{name} does not state {missing} from eval/results/summary.json: "
                          "copy the new values in")
+
+
+def test_upload_time_limit_matches_the_image():
+    limit = re.search(r"TWOFACE_SANDBOX_SECONDS=(\d+)", (ROOT / "Dockerfile").read_text(encoding="utf-8")).group(1)
+    stated = re.findall(r"killed past \d+ MB or (\d+) seconds", read("JUDGE_QA.md"))
+    assert stated == [limit], f"JUDGE_QA.md says {stated} seconds; the Dockerfile sets {limit}"
