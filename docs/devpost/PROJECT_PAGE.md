@@ -40,7 +40,7 @@ Defending agents means checking the gap between machine and human views, not jus
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. TwoFace usually answers REVIEW instead of guessing, but on a very low-resolution scan (72 DPI and below in our tests) it can misread a digit and BLOCK an honest document. One of our four false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. Where TwoFace can't confirm a key number it answers REVIEW instead of guessing, but on a very low-resolution scan it can also misread a digit and BLOCK an honest document. In a check on honest synthetic scans that happened at 72 DPI and below, and not at 85 DPI and above. One of our four false alarms is a 150-DPI scan.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 All 72 attacks are synthetic and come from our own generator, and we developed the engine with those same 72, so there is no held-out attack set yet. 100% is a result on that set, not a promise about every attack. The optional vision layer was off for every number on this page.

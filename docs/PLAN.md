@@ -2,7 +2,7 @@
 
 ⚠️ **Deadline:** Devpost closes submissions on **Dec 26, 2026 at 5:00 PM EST**. As of Dec 20 the rules page and the schedule agree on that; the rules page used to say 12:00 AM. We still submit on **Dec 25**, a day early.
 
-🧊 **`main` is the live site.** Deployxa redeploys on every push to `main`, so every merged PR ships. Merge only what has passed `pytest` and the 512 MB Docker check. During judging (**Dec 26, 6:00 PM EST → Jan 7, 12:00 AM EST** on Devpost's schedule) `main` is frozen: no merges unless the live site is broken. Devpost announces winners on Jan 9.
+🧊 **`main` is the live site.** Once the repo is connected, Deployxa redeploys on every push to `main`, so every merged PR ships. Merge only what has passed `pytest` and the 512 MB Docker check. During judging (**Dec 26, 6:00 PM EST → Jan 7, 12:00 AM EST** on Devpost's schedule) `main` is frozen: no merges unless the live site is broken. Devpost announces winners on Jan 9.
 
 ## Status (updated Dec 25)
 - ✅ **MVP merged to `main`** (PR #1, Dec 19). That covers the 3-layer engine, 8 attack techniques, the demo agents, the API, the web demo, the MCP tool, Docker, and 77 passing tests.
