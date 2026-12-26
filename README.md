@@ -104,23 +104,31 @@ def pay_invoice(invoice): ...
 ## Run it
 You need Python 3.12 to 3.14, Node 20.19+ or 22.12+ (for the website) and Tesseract (`apt install tesseract-ocr` or `brew install tesseract`). On an Intel Mac use Docker instead: the pinned `onnxruntime` has no build for it.
 
+Install the app and its test packages in a virtual environment, build the website, and start the server:
+
 ```bash
-# the app and its test packages, in a virtual environment
 python3 -m venv .venv && source .venv/bin/activate
 pip install -c constraints.txt -r requirements-dev.txt
-# the website
 cd web && npm ci && npm run build && cd ..
-# the server, then open http://localhost:8000
 uvicorn twoface.api:app --port 8000
+```
 
-# or with Docker, the same image we deploy
+Then open <http://localhost:8000>. Or use Docker, the same image we deploy:
+
+```bash
 docker build -t twoface . && docker run --memory=512m -p 8000:8000 twoface
+```
 
-# the test suite, which CI runs on every PR
+The test suite, which CI runs on every PR, and the deploy checks against a running server:
+
+```bash
 pytest
-# the deploy checks, against a running server
 python scripts/smoke.py http://localhost:8000
-# the benchmark: the last command rewrites eval/results/, so look at git diff before committing
+```
+
+The benchmark. The last command rewrites `eval/results/`, so check `git diff` before committing:
+
+```bash
 python -m attacks.build_corpus --out data/corpus --seed 1337 --bases 3
 python -m eval.fetch_benign && python -m eval.fetch_benign --holdout
 python -m eval.run_eval --split all --ablation
@@ -139,7 +147,7 @@ We haven't run PhantomLint or Seenline on our corpus yet: PhantomLint needs its 
 
 ## Limitations
 1. **Conventional forgery:** if an attacker edits *both* the pixels and the text layer, the two faces agree. That's ordinary document fraud, which humans and existing tools already target.
-2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. Where TwoFace can't confirm a key number it answers REVIEW instead of guessing, but on a very low-resolution scan it can also misread a digit and BLOCK an honest document. In a check on honest synthetic scans that happened at 72 DPI and below, and not at 85 DPI and above. One of our four false alarms is a 150-DPI scan.
+2. **Severely degraded or low-DPI scans:** OCR becomes ambiguous. Where TwoFace can't confirm a key number it answers REVIEW instead of guessing, but on a very low-resolution scan it can also misread a digit and BLOCK an honest document. In a check on honest synthetic scans that happened at 72 DPI and below, and not at 85 DPI and above. One of our four false alarms is a 150-DPI scan, which was sent to REVIEW, not blocked.
 3. **Vision-only pipelines** that never read the PDF text layer aren't exposed to this attack in the first place.
 
 Other honest notes:
