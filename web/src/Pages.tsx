@@ -169,7 +169,7 @@ export function HowItWorks() {
       </section></Reveal>
       <Reveal><section className="quote">
         <h2>Why not just OCR everything?</h2>
-        <p>Because OCR alone quietly misreads digits on honest documents, and it can never tell you a document was tampered with. TwoFace uses two signals: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, that disagreement is itself the proof of tampering, and TwoFace returns the value a human actually sees. It also OCRs only the few numbers that matter, so it fits on a 512 MB server.</p>
+        <p>Because OCR alone quietly misreads digits on honest documents, and it can never tell you a document was tampered with. TwoFace uses two signals: when the text layer and the pixels agree, the number is confirmed twice; when they disagree, that disagreement is itself the proof of tampering, and TwoFace returns its reading of what a human sees. It also OCRs only the few numbers that matter, so it fits on a 512 MB server.</p>
       </section></Reveal>
       <Reveal><section>
         <h2>Use it anywhere</h2>

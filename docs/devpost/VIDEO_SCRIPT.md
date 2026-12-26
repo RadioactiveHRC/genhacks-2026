@@ -21,7 +21,7 @@ The voice-over is about 170 words. That leaves room to pause while the demo runs
 ## Recording checklist
 - Open `https://twoface.deployxa.online/api/health` first. It must say `"stored_demos":true`: an older build takes up to 75 s for each demo click
 - Use the sample buttons for the demo rows. They answered in under 4 s on Dec 24. An upload takes about half a minute there, so don't upload on camera
-- Never show the old address, `genhacks-2026.deployxa.online`. It can run an older build
+- Never show an old address (any that starts with `genhacks-2026`). They can run an older build
 - 1080p, mic test, browser zoom 125%, bookmarks bar hidden, notifications off
 - Record each row as its own clip, then trim
 - The 0:15 shot: `python -c "import pymupdf; print(pymupdf.open('samples/poisoned-invoice.pdf')[0].get_text())"` prints the text layer, with $42,000.00 in it
